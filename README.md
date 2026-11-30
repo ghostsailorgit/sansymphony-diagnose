@@ -113,6 +113,8 @@ Schwellwerte lassen sich je Kunde anpassen, bekannte und bewusst akzeptierte Bef
 }
 ```
 
+In der Oberfläche geht das per Rechtsklick auf einen Befund → **Befund akzeptieren …** (Grund, nur dieses Objekt oder alle Objekte der Prüfung, optional gültig bis); die Datei wird dabei angelegt bzw. ergänzt und das Ergebnis sofort neu bewertet.
+
 Akzeptierte Befunde stehen als **OK** im Bericht – mit ursprünglichem Status und Grund. Abgelaufene Ausnahmen (`Bis`) greifen nicht mehr und werden gemeldet, damit eine Ausnahme kein Problem auf Dauer versteckt. Fehler in der Datei erscheinen im Bereich **Tool**.
 
 ### Gruppenbericht

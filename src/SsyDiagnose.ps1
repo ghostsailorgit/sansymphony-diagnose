@@ -126,6 +126,37 @@ function Set-SsyExceptions {
         Add-SsyCheck 'Betrieb' 'Ausnahme abgelaufen' $e.Check 'Info' "Ausnahme für '$($e.Check)' ($($e.Object)) ist am $($e.Until.ToString('dd.MM.yyyy')) abgelaufen - der Befund wird wieder gewertet" 'Befund beheben oder Ausnahme bewusst verlängern'
     }
 }
+# Schreibt eine Ausnahme in die Konfigurationsdatei (legt sie bei Bedarf an); übrige Inhalte bleiben erhalten.
+# Prüfungs- und Objektname werden maskiert, damit Zeichen wie [ ] * im Namen nicht als Platzhalter wirken.
+function Add-SsyConfigException([string]$Path, [string]$Check, [string]$Category, [string]$Object, [string]$Reason, $Until) {
+    if (-not "$Reason".Trim()) { throw 'Bitte einen Grund angeben - er erscheint im Bericht.' }
+    if (-not $Check) { throw 'Keine Prüfung angegeben.' }
+    $cfg = $null
+    if (Test-Path $Path) { $cfg = Get-Content -Path $Path -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop }   # unlesbar: abbrechen statt überschreiben
+    if (-not $cfg) { $cfg = New-Object PSObject }
+    $e = [ordered]@{ Pruefung = [Management.Automation.WildcardPattern]::Escape($Check) }
+    if ($Category) { $e.Bereich = $Category }
+    $e.Objekt = if ($Object) { [Management.Automation.WildcardPattern]::Escape($Object) } else { '*' }
+    $e.Grund = "$Reason".Trim()
+    if ($Until) { $e.Bis = ([datetime]$Until).ToString('yyyy-MM-dd') }
+    $e.Angelegt = (Get-Date).ToString('yyyy-MM-dd')
+    $list = @(@($cfg.Ausnahmen) | Where-Object { $_ }) + @([pscustomobject]$e)
+    if ($cfg.PSObject.Properties['Ausnahmen']) { $cfg.Ausnahmen = $list } else { Add-Member -InputObject $cfg -NotePropertyName Ausnahmen -NotePropertyValue $list }
+    Remove-TypeData -TypeName System.Array -ErrorAction SilentlyContinue   # sonst schreibt PS 5.1 Listen als {"value":[…],"Count":n}
+    [IO.File]::WriteAllText($Path, ($cfg | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding $true))
+}
+# Wendet die Ausnahmen der Konfigurationsdatei auf ein vorhandenes Ergebnis an (ohne neue Diagnose) und bewertet neu.
+function Update-SsyResultExceptions($Result, [string]$ConfigPath) {
+    $script:Checks = New-Object System.Collections.Generic.List[object]
+    # Hinweise zur Konfiguration selbst neu erzeugen statt zu verdoppeln
+    foreach ($c in @($Result.Checks)) { if (-not (($c.Category -eq 'Tool' -and $c.Check -in 'Konfigurationsdatei', 'Ausnahmeliste') -or $c.Check -eq 'Ausnahme abgelaufen')) { $script:Checks.Add($c) } }
+    $script:PerfNarrative = "$($Result.PerfNarrative)"
+    Import-SsyConfig $ConfigPath
+    Set-SsyExceptions
+    $Result.Checks = @($script:Checks.ToArray() | Sort-Object @{ e = 'Rank'; Descending = $true }, Category, Check, Object)
+    $Result.Assessment = Get-SsyAssessment
+    $Result
+}
 #endregion
 function Invoke-SsyStep([string]$Category, [string]$Name, [scriptblock]$Body) {
     try { & $Body } catch {
@@ -1528,7 +1559,7 @@ function Invoke-SsyDiagnosis([int]$Seconds = 30, [switch]$SkipPerformance, [swit
             Time = $(if ($off) { "$($script:RefTime.ToString('dd.MM.yyyy HH:mm')) (offline ausgewertet)" } else { (Get-Date).ToString('dd.MM.yyyy HH:mm') })
             Server = $(if ($off) { "$($script:Raw.Meta.Computer)" } else { $env:COMPUTERNAME }); Group = $script:Group.Caption; Seconds = $(if ($SkipPerformance) { 0 } else { $Seconds }); ToolVersion = $ToolVersion
             Checks = $checks; Measurements = $m; MeasurementText = $(if ($m.Count) { Format-SsyMeasurement $m } else { 'Keine Leistungsmessung.' }); InventoryText = $script:Inventory.ToString()
-            Assessment = (Get-SsyAssessment); Comparison = $null
+            Assessment = (Get-SsyAssessment); Comparison = $null; PerfNarrative = $script:PerfNarrative
         }
         if ($Compare) { try { $res.Comparison = Compare-SsyResult $Compare $res } catch { $res.Comparison = "Vergleich nicht möglich: $($_.Exception.Message)" } }
         if ($ExportRaw -and -not $ImportRaw) {
@@ -1620,7 +1651,7 @@ function New-SsyDemoResult([string]$ToolVersion = '') {
     )
     $checks = @($script:Checks.ToArray() | Sort-Object @{ e = 'Rank'; Descending = $true }, Category, Check, Object)
     [pscustomobject]@{ Time = (Get-Date).ToString('dd.MM.yyyy HH:mm'); Server = 'SDS-A'; Group = 'DEMO-GROUP'; Seconds = 60; ToolVersion = "$ToolVersion (Demo)"
-        Checks = $checks; Measurements = $m; MeasurementText = (Format-SsyMeasurement $m); InventoryText = $script:Inventory.ToString(); Assessment = (Get-SsyAssessment); Comparison = $null }
+        Checks = $checks; Measurements = $m; MeasurementText = (Format-SsyMeasurement $m); InventoryText = $script:Inventory.ToString(); Assessment = (Get-SsyAssessment); Comparison = $null; PerfNarrative = $script:PerfNarrative }
 }
 
 # Gruppenbericht: führt die JSON-Berichte mehrerer Server einer Gruppe zusammen. Gruppenweite Befunde (DataCore) erscheinen einmal
@@ -1654,7 +1685,7 @@ function Merge-SsyResults($Results, [string]$ToolVersion = '') {
     [pscustomobject]@{
         Time = ((@($rs | ForEach-Object { "$($_.Server) $($_.Time)" })) -join ' / '); Server = ((@($rs | ForEach-Object { "$($_.Server)" } | Sort-Object -Unique)) -join ' + '); Group = ($groups -join ', ')
         Seconds = $first.Seconds; ToolVersion = $ToolVersion; Checks = $checks; Measurements = @(Get-SsyArray $first.Measurements); MeasurementText = "$($first.MeasurementText)"
-        InventoryText = ((@($rs | ForEach-Object { "########## Bestand laut $($_.Server) ##########`r`n$($_.InventoryText)" })) -join "`r`n"); Assessment = (Get-SsyAssessment); Comparison = $null
+        InventoryText = ((@($rs | ForEach-Object { "########## Bestand laut $($_.Server) ##########`r`n$($_.InventoryText)" })) -join "`r`n"); Assessment = (Get-SsyAssessment); Comparison = $null; PerfNarrative = $script:PerfNarrative
     }
 }
 
@@ -1734,7 +1765,8 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
     $lblSearch = New-Object System.Windows.Forms.Label; $lblSearch.Text = 'Suche:'; $lblSearch.Width = 45; $lblSearch.TextAlign = 'MiddleRight'; $lblSearch.Height = 24
     $txtSearch = New-Object System.Windows.Forms.TextBox; $txtSearch.Width = 220
     $lblCount = New-Object System.Windows.Forms.Label; $lblCount.Width = 260; $lblCount.TextAlign = 'MiddleLeft'; $lblCount.Height = 24
-    $filter.Controls.AddRange(@($cmbCat, $cmbSt, $lblSearch, $txtSearch, $lblCount))
+    $btnAcc = New-Object System.Windows.Forms.Button; $btnAcc.Text = 'Akzeptieren …'; $btnAcc.Width = 110; $btnAcc.Height = 24; $btnAcc.Enabled = $false
+    $filter.Controls.AddRange(@($cmbCat, $cmbSt, $lblSearch, $txtSearch, $btnAcc, $lblCount))
     $split = New-Object System.Windows.Forms.SplitContainer; $split.Dock = 'Fill'; $split.Orientation = 'Horizontal'; $split.SplitterDistance = 330
     $grid = New-Object System.Windows.Forms.DataGridView
     $grid.Dock = 'Fill'; $grid.ReadOnly = $true; $grid.AllowUserToAddRows = $false; $grid.AllowUserToDeleteRows = $false; $grid.RowHeadersVisible = $false; $grid.MultiSelect = $false
@@ -1762,7 +1794,8 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
     $showDetail = {
         if ($grid.SelectedRows.Count -eq 0) { return }
         $c = $grid.SelectedRows[0].Tag; if (-not $c) { return }
-        $txtDetail.Text = "[$($c.Status)] $($c.Category) / $($c.Check)`r`nObjekt: $($c.Object)`r`n`r`nErgebnis:`r`n$($c.Result)`r`n`r`nEmpfehlung:`r`n$(if ($c.Recommendation) { $c.Recommendation } else { '-' })$(if ($c.Details) { "`r`n`r`nDetails:`r`n$($c.Details -replace "`r?`n", "`r`n")" })"
+        $btnAcc.Enabled = ($c.Rank -ge 1 -and $c.Category -ne 'Tool')
+        $txtDetail.Text = "$(if ($c.Accepted) { "AKZEPTIERT (war $($c.Accepted))`r`n`r`n" })[$($c.Status)] $($c.Category) / $($c.Check)`r`nObjekt: $($c.Object)`r`n`r`nErgebnis:`r`n$($c.Result)`r`n`r`nEmpfehlung:`r`n$(if ($c.Recommendation) { $c.Recommendation } else { '-' })$(if ($c.Details) { "`r`n`r`nDetails:`r`n$($c.Details -replace "`r?`n", "`r`n")" })"
     }
     $fillGrid = {
         $grid.Rows.Clear(); $script:Visible = @()
@@ -1781,6 +1814,46 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
     }
     $cmbCat.Add_SelectedIndexChanged($fillGrid); $cmbSt.Add_SelectedIndexChanged($fillGrid); $txtSearch.Add_TextChanged($fillGrid)
     $grid.Add_SelectionChanged({ & $showDetail })
+
+    # --- Befund akzeptieren: schreibt eine Ausnahme in die Konfigurationsdatei und bewertet das aktuelle Ergebnis sofort neu
+    $cfgPath = { if ($ConfigPath) { $ConfigPath } else { Join-Path $PSScriptRoot 'SsyDiagnose.config.json' } }
+    $acceptFinding = {
+        $c = if ($grid.SelectedRows.Count) { $grid.SelectedRows[0].Tag }
+        if (-not $c -or $c.Rank -lt 1 -or $c.Category -eq 'Tool') { return }
+        $p = & $cfgPath
+        $mkc = { param($type, $text, $x, $y, $w, $h) $o = New-Object $type; $o.Text = $text; $o.Location = New-Object System.Drawing.Point($x, $y); $o.Size = New-Object System.Drawing.Size($w, $h); $o }
+        $d = New-Object System.Windows.Forms.Form; $d.Text = 'Befund akzeptieren'; $d.ClientSize = New-Object System.Drawing.Size(560, 300); $d.StartPosition = 'CenterParent'
+        $d.FormBorderStyle = 'FixedDialog'; $d.MaximizeBox = $false; $d.MinimizeBox = $false; $d.ShowInTaskbar = $false; $d.Font = $font
+        $l1 = & $mkc System.Windows.Forms.Label "[$($c.Status)] $($c.Category) / $($c.Check)`r`n$(Get-SsyShort $c.Object 80)" 12 10 536 40; $l1.UseMnemonic = $false
+        $l2 = & $mkc System.Windows.Forms.Label 'Grund (Pflicht, erscheint im Bericht):' 12 56 536 20
+        $tb = & $mkc System.Windows.Forms.TextBox '' 12 78 536 24
+        $rb1 = & $mkc System.Windows.Forms.RadioButton "Nur dieses Objekt: $(Get-SsyShort $c.Object 60)" 12 112 536 22; $rb1.Checked = $true; $rb1.UseMnemonic = $false
+        $rb2 = & $mkc System.Windows.Forms.RadioButton "Alle Objekte der Prüfung „$($c.Check)“" 12 136 536 22; $rb2.UseMnemonic = $false
+        $cb = & $mkc System.Windows.Forms.CheckBox 'Gültig bis' 12 172 100 22
+        $dtp = New-Object System.Windows.Forms.DateTimePicker; $dtp.Location = New-Object System.Drawing.Point(116, 170); $dtp.Width = 140; $dtp.Format = 'Short'; $dtp.Value = (Get-Date).AddDays(180); $dtp.Enabled = $false
+        $cb.Add_CheckedChanged({ $dtp.Enabled = $cb.Checked })
+        $l3 = & $mkc System.Windows.Forms.Label "Wird gespeichert in:`r`n$p" 12 206 536 36; $l3.ForeColor = [System.Drawing.Color]::DimGray; $l3.UseMnemonic = $false
+        $ok = & $mkc System.Windows.Forms.Button 'Akzeptieren' 352 258 96 28; $ok.DialogResult = 'OK'
+        $cancel = & $mkc System.Windows.Forms.Button 'Abbrechen' 456 258 92 28; $cancel.DialogResult = 'Cancel'
+        $ok.Add_Click({ if (-not $tb.Text.Trim()) { [void][System.Windows.Forms.MessageBox]::Show('Bitte einen Grund angeben - er erscheint im Bericht.', 'Befund akzeptieren', 'OK', 'Information'); $d.DialogResult = 'None' } })
+        $d.Controls.AddRange(@($l1, $l2, $tb, $rb1, $rb2, $cb, $dtp, $l3, $ok, $cancel)); $d.AcceptButton = $ok; $d.CancelButton = $cancel
+        if ($d.ShowDialog($form) -ne 'OK') { $d.Dispose(); return }
+        try {
+            Add-SsyConfigException -Path $p -Check $c.Check -Category $c.Category -Object $(if ($rb1.Checked) { $c.Object } else { '' }) -Reason $tb.Text -Until $(if ($cb.Checked) { $dtp.Value.Date } else { $null })
+            $script:ConfigPath = $p   # weitere Läufe in dieser Sitzung nutzen dieselbe Datei
+            [void](Update-SsyResultExceptions $script:GuiResult $p)
+            & $showResult
+            $lblStatus.Text = "Befund akzeptiert - gespeichert in $p"
+        } catch { [void][System.Windows.Forms.MessageBox]::Show("Ausnahme konnte nicht gespeichert werden:`r`n$($_.Exception.Message)", 'Befund akzeptieren', 'OK', 'Warning') }
+        finally { $d.Dispose() }
+    }
+    $ctx = New-Object System.Windows.Forms.ContextMenuStrip
+    $miAccept = $ctx.Items.Add('Befund akzeptieren …'); $miCfg = $ctx.Items.Add('Konfigurationsdatei öffnen')
+    $ctx.Add_Opening({ $c = if ($grid.SelectedRows.Count) { $grid.SelectedRows[0].Tag }; $miAccept.Enabled = [bool]($c -and $c.Rank -ge 1 -and $c.Category -ne 'Tool') })
+    $miAccept.Add_Click({ & $acceptFinding }); $btnAcc.Add_Click({ & $acceptFinding })
+    $miCfg.Add_Click({ $p = & $cfgPath; if (Test-Path $p) { Start-Process -FilePath notepad.exe -ArgumentList "`"$p`"" } else { [void][System.Windows.Forms.MessageBox]::Show("Es gibt noch keine Konfigurationsdatei.`r`nSie wird beim ersten akzeptierten Befund angelegt:`r`n$p", 'Konfiguration', 'OK', 'Information') } })
+    $grid.ContextMenuStrip = $ctx
+    $grid.Add_CellMouseDown({ param($s, $e) if ($e.Button -eq 'Right' -and $e.RowIndex -ge 0) { $grid.ClearSelection(); $grid.Rows[$e.RowIndex].Selected = $true } })
 
     $buildTiles = {
         $tiles.Controls.Clear()

@@ -54,6 +54,8 @@ Vorlage: SsyDiagnose.config.example.json -> als SsyDiagnose.config.json neben da
 - "Ausnahmen": bewusst akzeptierte Befunde (Pruefung, optional Bereich/Objekt mit *, Grund, Bis).
   Akzeptierte Befunde stehen als OK mit ursprünglichem Status und Grund im Bericht; nach "Bis"
   werden sie wieder gewertet.
+- In der Oberfläche: Rechtsklick auf einen Befund -> "Befund akzeptieren …" (Grund, Umfang,
+  optional Ablaufdatum). Legt die Datei an bzw. ergänzt sie und bewertet sofort neu.
   Exit-Code: 0 = Grün, 1 = Gelb, 2 = Rot, 3 = Diagnose nicht möglich (z. B. keine Adminrechte)
 
 Bereiche und Prüfungen

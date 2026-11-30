@@ -258,6 +258,55 @@ Describe 'Konfigurationsdatei und Ausnahmeliste' {
     }
 }
 
+Describe 'Befund akzeptieren (Oberfläche: Kontextmenü)' {
+    BeforeAll {
+        Initialize-SsyFakeDataCore
+        $script:AccCfg = Join-Path $TestDrive 'akzeptieren.json'
+        # vorhandene Datei mit Schwellwert: muss beim Hinzufügen erhalten bleiben
+        @{ Schwellwerte = @{ PoolFreeWarnPct = 20 } } | ConvertTo-Json | Set-Content -Path $script:AccCfg -Encoding UTF8
+        $script:AccRes = & $script:Core { Invoke-SsyDiagnosis -SkipPerformance -ToolVersion 'test' }
+        $script:Find2 = { param($check, $obj) $script:AccRes.Checks | Where-Object { $_.Check -eq $check -and ($null -eq $obj -or $_.Object -eq $obj) } }
+    }
+    It 'verlangt einen Grund' {
+        { & $script:Core { param($p) Add-SsyConfigException -Path $p -Check 'X' -Reason '  ' } $script:AccCfg } | Should -Throw '*Grund*'
+    }
+    It 'schreibt die Ausnahme und lässt den Rest der Datei stehen' {
+        & $script:Core { param($p) Add-SsyConfigException -Path $p -Check 'Konfigurationssicherung' -Category 'Betrieb' -Object 'SDS-B' -Reason 'Sicherung extern' -Until (Get-Date).AddDays(30) } $script:AccCfg
+        $j = Get-Content $script:AccCfg -Raw -Encoding UTF8 | ConvertFrom-Json
+        $j.Schwellwerte.PoolFreeWarnPct | Should -Be 20
+        @($j.Ausnahmen).Count | Should -Be 1
+        @($j.Ausnahmen)[0].Objekt | Should -Be 'SDS-B'
+        @($j.Ausnahmen)[0].Bis | Should -Match '^\d{4}-\d{2}-\d{2}$'
+    }
+    It 'maskiert Platzhalterzeichen im Namen' {
+        & $script:Core { param($p) Add-SsyConfigException -Path $p -Check 'Test [A]' -Object 'Port*1' -Reason 'r' } $script:AccCfg
+        $e = @((Get-Content $script:AccCfg -Raw -Encoding UTF8 | ConvertFrom-Json).Ausnahmen)[1]
+        'Test [A]' -like $e.Pruefung | Should -BeTrue
+        'Test A' -like $e.Pruefung | Should -BeFalse
+        'Port21' -like $e.Objekt | Should -BeFalse
+    }
+    It 'wendet die Ausnahme sofort auf das vorhandene Ergebnis an' {
+        (& $script:Find2 'Konfigurationssicherung' 'SDS-B').Status | Should -Be 'Warnung'
+        $r = & $script:Core { param($res, $p) Update-SsyResultExceptions $res $p } $script:AccRes $script:AccCfg
+        $c = $r.Checks | Where-Object { $_.Check -eq 'Konfigurationssicherung' -and $_.Object -eq 'SDS-B' }
+        $c.Status | Should -Be 'OK'
+        $c.Result | Should -Match 'Sicherung extern'
+        $r.Assessment.Summary | Should -Match 'akzeptiert'
+    }
+    It 'verdoppelt Konfigurationshinweise beim erneuten Anwenden nicht' {
+        & $script:Core { param($p) Add-SsyConfigException -Path $p -Check 'Witness (Split-Brain-Schutz)' -Reason 'nicht gewünscht' } $script:AccCfg
+        $r = & $script:Core { param($res, $p) Update-SsyResultExceptions $res $p } $script:AccRes $script:AccCfg
+        $r = & $script:Core { param($res, $p) Update-SsyResultExceptions $res $p } $r $script:AccCfg
+        @($r.Checks | Where-Object { $_.Check -eq 'Konfigurationssicherung' -and $_.Object -eq 'SDS-B' }).Count | Should -Be 1
+        ($r.Checks | Where-Object Check -eq 'Witness (Split-Brain-Schutz)').Status | Should -Be 'OK'
+    }
+    It 'überschreibt eine unlesbare Konfigurationsdatei nicht' {
+        $bad = Join-Path $TestDrive 'kaputt.json'; 'kein { json' | Set-Content $bad
+        { & $script:Core { param($p) Add-SsyConfigException -Path $p -Check 'X' -Reason 'r' } $bad } | Should -Throw
+        Get-Content $bad -Raw | Should -Match 'kein \{ json'
+    }
+}
+
 Describe 'Rohdaten: Aufzeichnen und offline auswerten' {
     BeforeAll {
         Initialize-SsyFakeDataCore

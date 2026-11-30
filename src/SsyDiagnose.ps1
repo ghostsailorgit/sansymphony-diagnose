@@ -560,17 +560,22 @@ function Test-SsyMonitorsAlerts {
         $bad = @($mons | Where-Object { "$($_.State)" -notin 'Healthy', 'Undefined' -and -not $script:CoveredMonitors.ContainsKey("$($_.ExtendedCaption)") })
         # Der Microsoft-iSCSI-Initiator des Servers wird nur für iSCSI-Spiegel und Replikation gebraucht. Laufen Spiegel über
         # Fibre Channel und gibt es keine Replikation, ist "nicht verbunden" erwartbar und kein Handlungsbedarf (Feldtest FC-Cluster).
-        $ownPorts = @($script:Ports | Where-Object { $script:OwnIds -contains "$($_.HostId)" })
-        $typesKnown = (@($ownPorts | Where-Object { "$($_.PortType)" }).Count -gt 0)
-        $iscsiMirror = @($ownPorts | Where-Object { "$($_.PortType)" -match 'iSCSI' -and $_.ServerPortProperties -and "$($_.ServerPortProperties.Role)" -match 'Mirror' }).Count -gt 0
-        $initiatorUnused = $typesKnown -and -not $iscsiMirror -and -not $script:Repl.Count -and -not $script:ReplUnknown
+        # Kriterium: Gibt es überhaupt Port-Verbindungen des Initiators (Spiegel-/Replikationspfade, verbunden oder nicht)?
+        # (Nicht über Porttyp/Rolle: Der Initiator-Port selbst trägt Typ iSCSI und Rolle Mirror - im 2. Feldtest blieb die Warnung deshalb.)
+        $initConns = @($script:PortConns | Where-Object { "$($_.Caption)" -match 'Microsoft iSCSI Initiator' })
+        $why = @()
+        if ($initConns.Count) { $why += "$($initConns.Count) Port-Verbindung(en) des Initiators konfiguriert: $((@($initConns | Select-Object -First 3 | ForEach-Object { $_.Caption })) -join '; ')" }
+        if ($script:Repl.Count) { $why += "$($script:Repl.Count) Replikation(en)" }
+        if ($script:ReplUnknown) { $why += 'Replikationen nicht lesbar' }
+        $initiatorUnused = -not $why.Count
         foreach ($mo in $bad) {
             $st = if ("$($mo.State)" -match 'Critical|Error|Failed') { 'Kritisch' } else { 'Warnung' }
             if ($initiatorUnused -and "$($mo.ExtendedCaption)" -match 'Microsoft iSCSI Initiator' -and "$($mo.Caption)" -match 'Connection' -and "$($mo.MessageText)" -match 'Not.?connected') {
-                Add-SsyCheck 'Monitore & Alarme' $mo.Caption $mo.ExtendedCaption 'Info' "$($mo.MessageText) (seit $($mo.TimeStamp)) - der Microsoft-iSCSI-Initiator wird hier nicht genutzt (keine iSCSI-Spiegelports, keine Replikation)" 'Erwartbar, kein Handlungsbedarf - wird der Initiator später für Spiegel oder Replikation gebraucht, muss er verbunden sein'
+                Add-SsyCheck 'Monitore & Alarme' $mo.Caption $mo.ExtendedCaption 'Info' "$($mo.MessageText) (seit $($mo.TimeStamp)) - der Microsoft-iSCSI-Initiator wird hier nicht genutzt (keine Spiegel-/Replikationspfade über iSCSI)" 'Erwartbar, kein Handlungsbedarf - wird der Initiator später für Spiegel oder Replikation gebraucht, muss er verbunden sein'
                 continue
             }
-            Add-SsyCheck 'Monitore & Alarme' $mo.Caption $mo.ExtendedCaption $st "$($mo.MessageText) (seit $($mo.TimeStamp))" 'Siehe DataCore-Konsole, Bereich Monitore'
+            $det = if ("$($mo.ExtendedCaption)" -match 'Microsoft iSCSI Initiator') { "Initiator gilt als genutzt: $($why -join '; ')" } else { '' }
+            Add-SsyCheck 'Monitore & Alarme' $mo.Caption $mo.ExtendedCaption $st "$($mo.MessageText) (seit $($mo.TimeStamp))" 'Siehe DataCore-Konsole, Bereich Monitore' $det
         }
         $covered = @($mons | Where-Object { "$($_.State)" -notin 'Healthy', 'Undefined' -and $script:CoveredMonitors.ContainsKey("$($_.ExtendedCaption)") }).Count
         Add-SsyCheck 'Monitore & Alarme' 'DataCore-Monitore' $script:Group.Caption 'OK' "$(@($mons | Where-Object { "$($_.State)" -eq 'Healthy' }).Count) gesund, $($bad.Count) auffällig$(if ($covered) { ", $covered weitere bei der zugehörigen Prüfung bewertet (z. B. Pool-Kapazität)" })"

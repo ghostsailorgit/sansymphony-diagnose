@@ -23,6 +23,11 @@ Schwerpunkt: keine stillen Lücken mehr – was nicht geprüft werden konnte, wi
 - Falsche Befunde bei gescheiterten Abfragen: „Keine Hosts registriert“, „Kein Pufferordner gesetzt“, „Weder E-Mail- noch Syslog-Benachrichtigung“, „Partnergruppe ohne Replikation“, „Kein Witness“.
 - Lizenz-Compliance, MPIO und „An Host ausgeliefert“ werteten fehlende Eigenschaften als OK bzw. als Befund.
 - Firewall-Prüfung war fast immer grün, weil jede Regel mit Port „Any“ zählte.
+- Fehlalarme aus dem ersten Feldtest (FC-Cluster, 10.0 PSP 22):
+  - „Disk-Warteschlange“: Der DataCore-Zähler `AverageQueueLength` lieferte Werte wie 814 bei 0,2 ms Latenz. Die Warteschlange wird jetzt nach Little's Law (IOPS × Antwortzeit) berechnet; Warnung nur noch bei zugleich erhöhter Latenz, sonst Hinweis. Der Rohwert bleibt im JSON (`QueueCounterRaw`).
+  - Monitor „Connection State … Microsoft iSCSI Initiator: Not-connected“ wird zum Hinweis, wenn der Initiator nicht gebraucht wird (keine iSCSI-Spiegelports, keine Replikation) – stand bisher als wichtigste Maßnahme ganz oben.
+  - „Je Server nur ein aktiver Pfad“ wird einmal je Host gemeldet statt je vDisk (vorher 20 gleichlautende Hinweise bei 4 Hosts × 5 vDisks).
+  - Pool-Kapazität berücksichtigt den DataCore-Monitor „Available space“ des Pools (mit dem beim Kunden eingestellten Schwellwert); vorher stand „OK“ neben einer Monitor-Warnung zum selben Pool. Der Monitor wird nicht mehr doppelt gemeldet.
 
 ## [1.0.0] – 2026-11-27
 

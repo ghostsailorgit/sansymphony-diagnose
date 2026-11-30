@@ -162,6 +162,8 @@ function Initialize-Ssy {
     $script:PDisks = @(Get-DcsPhysicalDisk | Where-Object { $script:OwnIds -contains "$($_.HostId)" })
     $script:Repl = Get-SsyData 'Replikation & Schutz' 'Replikationen (Get-DcsReplication)' { Get-DcsReplication }
     $script:ReplUnknown = ($null -eq $script:Repl); if ($script:ReplUnknown) { $script:Repl = @() }
+    $script:Monitors = Get-SsyData 'Monitore & Alarme' 'Monitore (Get-DcsMonitor)' { Get-DcsMonitor }   # $null = nicht lesbar
+    $script:CoveredMonitors = @{}   # Monitore, die eine eigene Prüfung bereits übernommen hat (nicht doppelt melden)
     $script:IsVm = [bool]($script:LocalServer.IsVirtualMachine) -or ("$((Get-CimInstance Win32_ComputerSystem).Model)" -match 'VMware|Virtual|KVM|HVM')
     # lokale iSCSI-Karten (Frontend/Mirror) für Netzwerk- und Pfadprüfungen
     $script:Nics = New-Object System.Collections.Generic.List[object]
@@ -334,9 +336,21 @@ function Test-SsyPoolsDisks {
             if ($pc -and $null -ne $pc.PercentAvailable) {
                 $free = [double]$pc.PercentAvailable
                 $txt = "$free % frei ($([math]::Round($pc.BytesAvailable/1GB,1)) GB von $([math]::Round($pc.BytesTotal/1GB,1)) GB)"
-                if ($free -le $script:T.PoolFreeCritPct) { Add-SsyCheck 'Pools & Disks' 'Freie Kapazität' $p.ExtendedCaption 'Kritisch' $txt 'Sofort Kapazität erweitern - voller Pool stoppt Schreibzugriffe' }
-                elseif ($free -le $script:T.PoolFreeWarnPct) { Add-SsyCheck 'Pools & Disks' 'Freie Kapazität' $p.ExtendedCaption 'Warnung' $txt 'Kapazitätserweiterung planen' }
-                else { Add-SsyCheck 'Pools & Disks' 'Freie Kapazität' $p.ExtendedCaption 'OK' $txt }
+                $st = if ($free -le $script:T.PoolFreeCritPct) { 'Kritisch' } elseif ($free -le $script:T.PoolFreeWarnPct) { 'Warnung' } else { 'OK' }
+                # Passenden DataCore-Monitor "Available space of Disk Pool <Pool>" berücksichtigen: Sein Schwellwert ist beim Kunden
+                # eingestellt (z. B. 30 %). Sonst stünde "OK" neben einer Monitor-Warnung zum selben Pool (Feldtest).
+                $pcap = "$($p.ExtendedCaption)"
+                $mon = @($script:Monitors | Where-Object { $_ -and "$($_.Caption)" -match 'space' -and "$($_.ExtendedCaption)".EndsWith(" $pcap") -and "$($_.ExtendedCaption)" -match 'Pool' }) | Select-Object -First 1
+                if ($mon) {
+                    $script:CoveredMonitors["$($mon.ExtendedCaption)"] = $true
+                    if ("$($mon.State)" -notin 'Healthy', 'Undefined') {
+                        $mst = if ("$($mon.State)" -match 'Critical|Error|Failed') { 'Kritisch' } else { 'Warnung' }
+                        if (@{ OK = 0; Warnung = 2; Kritisch = 3 }[$mst] -gt @{ OK = 0; Warnung = 2; Kritisch = 3 }[$st]) { $st = $mst }
+                        $txt += "; DataCore-Monitor: $($mon.MessageText) (seit $($mon.TimeStamp))"
+                    }
+                }
+                $rec = switch ($st) { 'Kritisch' { 'Sofort Kapazität erweitern - voller Pool stoppt Schreibzugriffe' } 'Warnung' { 'Kapazitätserweiterung planen' } default { '' } }
+                Add-SsyCheck 'Pools & Disks' 'Freie Kapazität' $p.ExtendedCaption $st $txt $rec
                 if ($pc.BytesOverSubscribed -gt 0) { Add-SsyCheck 'Pools & Disks' 'Überbuchung' $p.ExtendedCaption 'Info' "$([math]::Round($pc.BytesOverSubscribed/1GB,1)) GB mehr vergeben als physisch vorhanden (Thin Provisioning)" 'Belegung regelmäßig beobachten' }
             } else { Add-SsyCheck 'Pools & Disks' 'Freie Kapazität' $p.ExtendedCaption 'Info' 'Nicht prüfbar - Leistungszähler des Pools liefern keine Kapazitätswerte' 'Belegung in der DataCore-Konsole prüfen' }
             $pm = @($members | Where-Object { "$($_.DiskPoolId)" -eq "$($p.Id)" })
@@ -438,6 +452,7 @@ function Test-SsyHostPaths {
                 [pscustomobject]@{ Host = $c.Caption; vDisk = $(if ($vd) { $vd.Caption } else { '?' }); Initiator = $parts[0]; Ziel = $parts[1]; Server = (Get-SsyServerFromCaption $parts[1]); LUN = "$($vl.Lun)"
                     Aktiv = [bool]$pc; Freigegeben = $vl.Enabled; Verbindung = $ips; Zugriff = "$($vl.Access)" }
             }
+            $singlePath = @()   # vDisks mit nur einem aktiven Pfad je Server - einmal je Host melden, nicht je vDisk
             foreach ($g in @($paths) | Group-Object vDisk) {
                 $tot = $g.Count; $act = @($g.Group | Where-Object { $_.Aktiv -and $_.Freigegeben }).Count
                 $srvAct = @($g.Group | Where-Object { $_.Aktiv -and $_.Freigegeben } | ForEach-Object { $_.Server } | Sort-Object -Unique)
@@ -449,7 +464,12 @@ function Test-SsyHostPaths {
                     Add-SsyCheck 'Host-Pfade' 'Aktive Pfade je vDisk' $o 'Warnung' "$act von $tot Pfaden aktiv; ohne Verbindung: $($down -join ', ')" 'Fehlende iSCSI-Sessions herstellen (Netz, Subnetze, VMkernel-Ports/Initiator-IPs, Discovery, Rescan)'
                 } else { Add-SsyCheck 'Host-Pfade' 'Aktive Pfade je vDisk' $o 'OK' "$act von $tot Pfaden aktiv" }
                 if ($srvAll.Count -ge 2 -and $srvAct.Count -lt 2) { Add-SsyCheck 'Verfügbarkeit' 'Host erreicht beide Spiegelseiten' $o 'Warnung' "Aktive Pfade nur zu: $($srvAct -join ', ')" 'Fällt dieser Server aus, verliert der Host die vDisk - Pfade zum zweiten Server herstellen' }
-                elseif ($srvAll.Count -ge 2 -and $act -lt 4 -and $act -eq $srvAct.Count) { Add-SsyCheck 'Host-Pfade' 'Pfade je Server' $o 'Info' "Je Server nur ein aktiver Pfad" 'Zwei Pfade je Server erhöhen die Ausfallsicherheit (Netzkarte/Switch)' }
+                elseif ($srvAll.Count -ge 2 -and $act -lt 4 -and $act -eq $srvAct.Count) { $singlePath += "$($g.Name)" }
+            }
+            if ($singlePath.Count) {
+                $all = @($paths | ForEach-Object { $_.vDisk } | Sort-Object -Unique).Count
+                $which = if ($singlePath.Count -eq $all) { "alle $all vDisks" } else { "$($singlePath.Count) von $all vDisks: $($singlePath -join ', ')" }
+                Add-SsyCheck 'Host-Pfade' 'Pfade je Server' $c.Caption 'Info' "Je Server nur ein aktiver Pfad ($which)" 'Fällt der eine Port/die Karte/der Switch-Pfad zu einem Server aus, läuft der Host nur noch über den Spiegelpartner - ein zweiter Pfad je Server erhöht die Ausfallsicherheit'
             }
             # Initiator-IPs des Hosts
             $hostIps = @(); $cross = @()
@@ -535,13 +555,25 @@ function Test-SsyProtection {
 
 function Test-SsyMonitorsAlerts {
     Invoke-SsyStep 'Monitore & Alarme' 'Monitore' {
-        $mons = @(Get-DcsMonitor)
-        $bad = @($mons | Where-Object { "$($_.State)" -notin 'Healthy', 'Undefined' })
+        if ($null -eq $script:Monitors) { return }   # Abfrage gescheitert - als Tool-Befund bereits gemeldet
+        $mons = @($script:Monitors)
+        $bad = @($mons | Where-Object { "$($_.State)" -notin 'Healthy', 'Undefined' -and -not $script:CoveredMonitors.ContainsKey("$($_.ExtendedCaption)") })
+        # Der Microsoft-iSCSI-Initiator des Servers wird nur für iSCSI-Spiegel und Replikation gebraucht. Laufen Spiegel über
+        # Fibre Channel und gibt es keine Replikation, ist "nicht verbunden" erwartbar und kein Handlungsbedarf (Feldtest FC-Cluster).
+        $ownPorts = @($script:Ports | Where-Object { $script:OwnIds -contains "$($_.HostId)" })
+        $typesKnown = (@($ownPorts | Where-Object { "$($_.PortType)" }).Count -gt 0)
+        $iscsiMirror = @($ownPorts | Where-Object { "$($_.PortType)" -match 'iSCSI' -and $_.ServerPortProperties -and "$($_.ServerPortProperties.Role)" -match 'Mirror' }).Count -gt 0
+        $initiatorUnused = $typesKnown -and -not $iscsiMirror -and -not $script:Repl.Count -and -not $script:ReplUnknown
         foreach ($mo in $bad) {
             $st = if ("$($mo.State)" -match 'Critical|Error|Failed') { 'Kritisch' } else { 'Warnung' }
+            if ($initiatorUnused -and "$($mo.ExtendedCaption)" -match 'Microsoft iSCSI Initiator' -and "$($mo.Caption)" -match 'Connection' -and "$($mo.MessageText)" -match 'Not.?connected') {
+                Add-SsyCheck 'Monitore & Alarme' $mo.Caption $mo.ExtendedCaption 'Info' "$($mo.MessageText) (seit $($mo.TimeStamp)) - der Microsoft-iSCSI-Initiator wird hier nicht genutzt (keine iSCSI-Spiegelports, keine Replikation)" 'Erwartbar, kein Handlungsbedarf - wird der Initiator später für Spiegel oder Replikation gebraucht, muss er verbunden sein'
+                continue
+            }
             Add-SsyCheck 'Monitore & Alarme' $mo.Caption $mo.ExtendedCaption $st "$($mo.MessageText) (seit $($mo.TimeStamp))" 'Siehe DataCore-Konsole, Bereich Monitore'
         }
-        Add-SsyCheck 'Monitore & Alarme' 'DataCore-Monitore' $script:Group.Caption 'OK' "$(@($mons | Where-Object { "$($_.State)" -eq 'Healthy' }).Count) gesund, $($bad.Count) auffällig"
+        $covered = @($mons | Where-Object { "$($_.State)" -notin 'Healthy', 'Undefined' -and $script:CoveredMonitors.ContainsKey("$($_.ExtendedCaption)") }).Count
+        Add-SsyCheck 'Monitore & Alarme' 'DataCore-Monitore' $script:Group.Caption 'OK' "$(@($mons | Where-Object { "$($_.State)" -eq 'Healthy' }).Count) gesund, $($bad.Count) auffällig$(if ($covered) { ", $covered weitere bei der zugehörigen Prüfung bewertet (z. B. Pool-Kapazität)" })"
     }
     Invoke-SsyStep 'Monitore & Alarme' 'Alarme' {
         $since = (Get-Date).ToUniversalTime().AddHours(-$script:T.AlertHours)
@@ -942,7 +974,11 @@ function Measure-SsyPerformance([int]$Seconds = 30) {
                 $r.PollerLoad = $c2.PollerLoad; $r.ReplMBToSend = [math]::Round($c2.ReplicationBytesToSend / 1MB, 1)
             }
             'Pool' { $r.IOPS = & $rate $ops; $r.ReadIOPS = & $rate $rd; $r.WriteIOPS = & $rate $wr; $r.MBps = & $rate $mb; $r.LatMs = Get-SsyRatio (& $D 'TotalOperationsTime') $ops; $r.ReadLatMs = Get-SsyRatio (& $D 'TotalReadTime') $rd; $r.WriteLatMs = Get-SsyRatio (& $D 'TotalWriteTime') $wr }
-            'PhysicalDisk' { $r.IOPS = & $rate $ops; $r.MBps = & $rate $mb; $r.LatMs = Get-SsyRatio (& $D 'TotalOperationsTime') $ops; $r.ReadLatMs = Get-SsyRatio (& $D 'TotalReadsTime') $rd; $r.WriteLatMs = Get-SsyRatio (& $D 'TotalWritesTime') $wr; $r.QueueLen = $c2.AverageQueueLength }
+            'PhysicalDisk' { $r.IOPS = & $rate $ops; $r.MBps = & $rate $mb; $r.LatMs = Get-SsyRatio (& $D 'TotalOperationsTime') $ops; $r.ReadLatMs = Get-SsyRatio (& $D 'TotalReadsTime') $rd; $r.WriteLatMs = Get-SsyRatio (& $D 'TotalWritesTime') $wr
+                # Mittlere Zahl offener Aufträge nach Little's Law (IOPS x Antwortzeit). Der DataCore-Zähler AverageQueueLength
+                # ist dafür nicht brauchbar (im Feldtest 814 bei 986 IOPS und 0,21 ms - rechnerisch 0,2); er bleibt nur als Rohwert im JSON.
+                $r.QueueLen = if ($null -ne $r.IOPS -and $null -ne $r.LatMs) { [math]::Round($r.IOPS * $r.LatMs / 1000, 2) } else { $null }
+                $r.QueueCounterRaw = $c2.AverageQueueLength }
             'LogicalDisk' {
                 $r.IOPS = & $rate $ops; $r.WriteIOPS = & $rate $wr; $r.MBps = & $rate $mb; $r.ReadLatMs = Get-SsyRatio (& $D 'TotalReadTime') $rd; $r.WriteLatMs = Get-SsyRatio (& $D 'TotalWriteTime') $wr
                 $r.BackendLatMs = Get-SsyRatio (& $D 'CacheBackendTotalOperationsTime') (& $D 'CacheBackendTotalOperations'); $r.CacheWriteHitPct = Get-SsyHitPct (& $D 'CacheWriteHits') (& $D 'CacheWriteMisses'); $r.PendingToMirror = $c2.PendingClientIOsToMirror
@@ -1020,7 +1056,11 @@ function Test-SsyPerformance($m) {
     }
     foreach ($d in $m | Where-Object { $_.Kind -eq 'PhysicalDisk' -and $_.IOPS -ge 1 }) {
         $x = & $sev $d.LatMs $T.DiskWarnMs $T.DiskCritMs; if ($x) { Add-SsyCheck 'Leistung' 'Disk-Latenz' $d.Name $x "$($d.LatMs) ms bei $($d.IOPS) IOPS" 'Disk/Datastore prüfen, ggf. ersetzen oder entlasten' }
-        if ($d.QueueLen -ge $T.QueueWarn) { Add-SsyCheck 'Leistung' 'Disk-Warteschlange' $d.Name 'Warnung' "Warteschlange $($d.QueueLen) bei $($d.IOPS) IOPS, $($d.LatMs) ms" 'Disk ist ausgelastet - Last verteilen oder schnellere Disk (unkritisch, solange die Latenz niedrig bleibt)' }
+        if ($null -ne $d.QueueLen -and $d.QueueLen -ge $T.QueueWarn) {
+            $txt = "Im Mittel $($d.QueueLen) offene Aufträge (IOPS x Antwortzeit) bei $($d.IOPS) IOPS, $($d.LatMs) ms"
+            if ($d.LatMs -ge $T.DiskWarnMs) { Add-SsyCheck 'Leistung' 'Disk-Warteschlange' $d.Name 'Warnung' $txt 'Disk ist ausgelastet und antwortet langsam - Last verteilen oder schnellere Disk' }
+            else { Add-SsyCheck 'Leistung' 'Disk-Warteschlange' $d.Name 'Info' $txt 'Viele parallele Aufträge, die Disk antwortet aber noch schnell - beobachten' }
+        }
     }
     foreach ($l in $m | Where-Object Kind -eq 'LogicalDisk') {
         if ($l.PendingToMirror -ge $T.PendingMirrorWarn) { Add-SsyCheck 'Leistung' 'Wartende Spiegel-Schreibvorgänge' $l.Name 'Warnung' "$($l.PendingToMirror) ausstehend" 'Spiegelpfad und Partner prüfen' }

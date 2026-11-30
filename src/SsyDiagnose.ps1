@@ -31,10 +31,13 @@ param(
     [string]$CaptureDir,
     [string]$ExportRaw,
     [string]$ImportRaw,
+    [string]$ConfigPath,
     [switch]$BuildFormOnly
 )
 
 $ToolVersion = '1.1.0'
+# Konfiguration (Schwellwerte, Ausnahmeliste): -ConfigPath oder SsyDiagnose.config.json neben dem Skript
+if (-not $ConfigPath -and $PSScriptRoot) { $cfgDefault = Join-Path $PSScriptRoot 'SsyDiagnose.config.json'; if (Test-Path $cfgDefault) { $ConfigPath = $cfgDefault } }
 
 # ============================================================================
 #  Kernlogik (läuft in der Oberfläche in einem Hintergrund-Runspace)
@@ -46,9 +49,11 @@ $script:T = @{
     QueueWarn = 8; CacheHitWarnPct = 80; MemWarnPct = 10; MemCritPct = 5
     PollerWarn = 80; PollerCrit = 95; PendingMirrorWarn = 32; AsymmetryFactor = 3
     PingWarnMs = 2; RttWarnMs = 1; RttCritMs = 5; PoolFreeWarnPct = 20; PoolFreeCritPct = 10; CpuWarnPct = 85
-    TimeSkewWarnSec = 5; TimeSkewCritSec = 300; ReplLagWarnSec = 900; ReplBufferWarnPct = 30
+    TimeSkewWarnSec = 5; TimeSkewCritSec = 300; ReplLagWarnSec = 900; ReplBufferWarnPct = 30; SampleSec = 5; TopN = 5
     BackupWarnDays = 7; AlertHours = 24; UptimeInfoDays = 180; SysFreeWarnPct = 10
 }
+$script:TDefault = $script:T.Clone()   # je Lauf wieder auf Standard, bevor eine Konfigurationsdatei angewendet wird
+$script:Exceptions = @()
 $script:Categories = @('Verfügbarkeit', 'Lizenz & Software', 'Server & Cache', 'Pools & Disks', 'vDisks & Spiegel', 'Host-Pfade',
     'Replikation & Schutz', 'Monitore & Alarme', 'Betrieb', 'Windows', 'Netzwerk', 'Spiegelstrecke', 'Leistung', 'Tool')
 $script:Checks = New-Object System.Collections.Generic.List[object]
@@ -69,8 +74,58 @@ function Add-SsyCheck {
         [string]$Result, [string]$Recommendation = '', [string]$Details = '')
     $rank = @{ Kritisch = 3; Warnung = 2; Info = 1; OK = 0 }[$Status]
     $script:Checks.Add([pscustomobject]@{ Status = $Status; Rank = $rank; Category = $Category; Check = $Check; Object = $Object
-            Result = $Result; Recommendation = $Recommendation; Details = $Details; Key = "$Category|$Check|$Object" })
+            Result = $Result; Recommendation = $Recommendation; Details = $Details; Key = "$Category|$Check|$Object"; Accepted = '' })
 }
+
+#region Konfiguration und Ausnahmen
+# Konfigurationsdatei (JSON), z. B. SsyDiagnose.config.json neben dem Skript:
+#   { "Schwellwerte": { "PoolFreeWarnPct": 25, "FeWarnMs": 5 },
+#     "Ausnahmen": [ { "Pruefung": "Delayed ACK", "Objekt": "*", "Grund": "vom Kunden so gewünscht", "Bis": "2027-06-30" } ] }
+# Ausnahmen: Pruefung = Name der Prüfung (Platzhalter * erlaubt), optional Bereich und Objekt (Platzhalter), Grund (Pflicht), Bis (optional).
+function Import-SsyConfig([string]$Path) {
+    $script:T = $script:TDefault.Clone(); $script:Exceptions = @()
+    if (-not $Path) { return }
+    try { $cfg = Get-Content -Path $Path -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop }
+    catch { Add-SsyCheck 'Tool' 'Konfigurationsdatei' (Split-Path $Path -Leaf) 'Info' "Nicht lesbar: $($_.Exception.Message) - es gelten die Standardwerte" 'JSON-Datei prüfen (z. B. mit einem JSON-Validator)'; return }
+    $unknown = @()
+    if ($cfg.Schwellwerte) {
+        foreach ($p in $cfg.Schwellwerte.PSObject.Properties) {
+            if (-not $script:T.ContainsKey($p.Name)) { $unknown += $p.Name; continue }
+            try { $script:T[$p.Name] = [double]$p.Value } catch { $unknown += "$($p.Name) (kein Zahlenwert)" }
+        }
+    }
+    if ($unknown) { Add-SsyCheck 'Tool' 'Konfigurationsdatei' (Split-Path $Path -Leaf) 'Info' "Unbekannte oder ungültige Schwellwerte ignoriert: $($unknown -join ', ')" "Gültige Namen: $(($script:T.Keys | Sort-Object) -join ', ')" }
+    $bad = 0
+    $script:Exceptions = @(foreach ($e in @($cfg.Ausnahmen)) {
+            if (-not $e) { continue }
+            if (-not "$($e.Pruefung)" -or -not "$($e.Grund)") { $bad++; continue }
+            $bis = $null; if ("$($e.Bis)") { try { $bis = [datetime]::ParseExact("$($e.Bis)", 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture) } catch { $bad++; continue } }
+            [pscustomobject]@{ Check = "$($e.Pruefung)"; Category = "$($e.Bereich)"; Object = $(if ("$($e.Objekt)") { "$($e.Objekt)" } else { '*' }); Reason = "$($e.Grund)"; Until = $bis; Used = $false }
+        })
+    if ($bad) { Add-SsyCheck 'Tool' 'Ausnahmeliste' (Split-Path $Path -Leaf) 'Info' "$bad Ausnahme(n) unvollständig oder mit ungültigem Datum ignoriert" 'Jede Ausnahme braucht "Pruefung" und "Grund"; "Bis" im Format JJJJ-MM-TT' }
+    Write-SsyLog "Konfiguration geladen: $Path ($(@($script:Exceptions).Count) Ausnahme(n))"
+}
+# Akzeptierte Befunde: Status wird OK, der ursprüngliche Status und der Grund bleiben im Ergebnis sichtbar.
+# Abgelaufene Ausnahmen greifen nicht mehr und werden gemeldet - eine Ausnahme soll kein Problem auf Dauer verstecken.
+function Set-SsyExceptions {
+    if (-not @($script:Exceptions).Count) { return }
+    $now = Get-Date
+    foreach ($c in $script:Checks.ToArray()) {
+        if ($c.Rank -lt 1 -or $c.Category -eq 'Tool') { continue }
+        foreach ($e in $script:Exceptions) {
+            if ($c.Check -notlike $e.Check -or "$($c.Object)" -notlike $e.Object -or ($e.Category -and $c.Category -notlike $e.Category)) { continue }
+            if ($e.Until -and $e.Until.Date -lt $now.Date) { $e.Used = 'abgelaufen'; continue }
+            $c.Accepted = "$($c.Status): $($e.Reason)$(if ($e.Until) { " (bis $($e.Until.ToString('dd.MM.yyyy')))" })"
+            $c.Result = "[akzeptiert, war $($c.Status)] $($c.Result) - Grund: $($e.Reason)"
+            $c.Status = 'OK'; $c.Rank = 0; $e.Used = $true
+            break
+        }
+    }
+    foreach ($e in @($script:Exceptions | Where-Object { $_.Used -eq 'abgelaufen' })) {
+        Add-SsyCheck 'Betrieb' 'Ausnahme abgelaufen' $e.Check 'Info' "Ausnahme für '$($e.Check)' ($($e.Object)) ist am $($e.Until.ToString('dd.MM.yyyy')) abgelaufen - der Befund wird wieder gewertet" 'Befund beheben oder Ausnahme bewusst verlängern'
+    }
+}
+#endregion
 function Invoke-SsyStep([string]$Category, [string]$Name, [scriptblock]$Body) {
     try { & $Body } catch {
         Write-SsyLog "FEHLER in '$Name': $($_.Exception.Message)"
@@ -249,7 +304,15 @@ function Import-SsyRawData([string]$Path) {
 function Remove-SsyRawFunctions {
     if (-not $script:Raw) { return }
     $names = if ($script:Raw.Mode -eq 'Replay') { @($script:Raw.Meta.Commands) } else { @($script:RawCmds.Keys) }
-    foreach ($n in $names) { Remove-Item -Path "function:script:$n" -ErrorAction SilentlyContinue }
+    # "Remove-Item function:script:X" greift nicht (CI-Test) - daher über den normalen Suchweg entfernen, aber nur eigene
+    # Stellvertreter (erkennbar am Rumpf), nie fremde Funktionen gleichen Namens
+    foreach ($n in $names) {
+        for ($i = 0; $i -lt 5; $i++) {
+            $f = Get-Item -Path "function:$n" -ErrorAction SilentlyContinue
+            if (-not $f -or "$($f.ScriptBlock)" -notmatch 'Get-SsyRawReplay|RawCmds\[') { break }
+            Remove-Item -Path "function:$n" -Force -ErrorAction SilentlyContinue
+        }
+    }
     $script:RawCmds = @{}
 }
 
@@ -1080,13 +1143,45 @@ function Get-SsySnapshot {
     $items
 }
 
+# Misst in mehreren Schnappschüssen (alle T.SampleSec Sekunden). Ergebnis je Objekt: Mittelwert über die ganze Messung (wie bisher)
+# plus Spitzenwerte (*Max) aus den Einzelintervallen - kurze Latenzspitzen gehen im Mittel sonst unter.
+# Spitzen der Latenz zählen nur aus Intervallen mit nennenswerter Last (T.MinIops), sonst erzeugt eine einzelne I/O Scheinspitzen.
 function Measure-SsyPerformance([int]$Seconds = 30) {
-    $script:RawPhase = 'Snap1'; $s1 = Get-SsySnapshot
-    if (-not (Test-SsyOffline)) {   # offline liegen beide Schnappschüsse schon vor - das Intervall kommt aus deren Zeitstempeln
-        for ($i = 1; $i -le $Seconds; $i++) { Start-Sleep -Seconds 1; if ($i % 5 -eq 0 -or $i -eq $Seconds) { Write-SsyProgress ([int](55 + 35 * $i / $Seconds)) "Messe Leistung … $i / $Seconds s" } }
+    $n = if (Test-SsyOffline) { [math]::Max(1, [int]$script:Raw.Meta.Snapshots - 1) } else { [math]::Max(1, [int][math]::Floor($Seconds / [math]::Max(1, $script:T.SampleSec))) }
+    if ($script:Raw -and $script:Raw.Mode -eq 'Record') { $script:Raw.Meta['Snapshots'] = $n + 1 }
+    $snaps = New-Object System.Collections.Generic.List[object]
+    $script:RawPhase = 'Snap1'; $snaps.Add(@(Get-SsySnapshot))
+    $t0 = Get-Date
+    for ($i = 1; $i -le $n; $i++) {
+        if (-not (Test-SsyOffline)) {   # offline liegen alle Schnappschüsse schon vor - die Intervalle kommen aus deren Zeitstempeln
+            $target = $t0.AddSeconds($Seconds * $i / $n)
+            while ((Get-Date) -lt $target) { Start-Sleep -Milliseconds 200 }
+            Write-SsyProgress ([int](55 + 35 * $i / $n)) "Messe Leistung … $([int]($Seconds * $i / $n)) / $Seconds s"
+        }
+        $script:RawPhase = "Snap$($i + 1)"; $snaps.Add(@(Get-SsySnapshot))
     }
-    $script:RawPhase = 'Snap2'; $s2 = Get-SsySnapshot
     $script:RawPhase = 'Check'
+    $total = @(Get-SsyIntervalSet $snaps[0] $snaps[$n] $Seconds)
+    if ($n -ge 2) {
+        $parts = @{}
+        for ($i = 0; $i -lt $n; $i++) { foreach ($x in @(Get-SsyIntervalSet $snaps[$i] $snaps[$i + 1] ($Seconds / $n))) { $k = "$($x.Kind)|$($x.Id)"; if (-not $parts[$k]) { $parts[$k] = @() }; $parts[$k] += $x } }
+        $peak = [ordered]@{ FeLatMs = 'FeIOPS'; MirrorLatMs = 'MirrorIOPS'; PoolLatMs = 'PoolIOPS'; LatMs = 'IOPS'; ReadLatMs = 'IOPS'; WriteLatMs = 'IOPS'; BackendLatMs = 'IOPS'; FeIOPS = $null; MirrorIOPS = $null; IOPS = $null; MBps = $null }
+        foreach ($t in $total) {
+            $same = @($parts["$($t.Kind)|$($t.Id)"])
+            foreach ($prop in $peak.Keys) {
+                if (-not $t.PSObject.Properties[$prop]) { continue }
+                $load = $peak[$prop]
+                $vals = @($same | Where-Object { $null -ne $_.$prop -and (-not $load -or [double]$_.$load -ge $script:T.MinIops) } | ForEach-Object { [double]$_.$prop })
+                if ($vals.Count) { Add-Member -InputObject $t -NotePropertyName "${prop}Max" -NotePropertyValue (($vals | Measure-Object -Maximum).Maximum) -Force }
+            }
+            Add-Member -InputObject $t -NotePropertyName 'Intervals' -NotePropertyValue $n -Force
+        }
+    }
+    $total
+}
+
+# Rechnet aus zwei Schnappschüssen die Werte je Objekt (Raten, Latenzen, Trefferquoten)
+function Get-SsyIntervalSet($s1, $s2, [double]$Seconds) {
     $first = @{}; foreach ($x in $s1) { $first["$($x.Kind)|$($x.Id)"] = $x }
     foreach ($b in $s2) {
         $a = $first["$($b.Kind)|$($b.Id)"]; if (-not $a) { continue }
@@ -1096,7 +1191,7 @@ function Measure-SsyPerformance([int]$Seconds = 30) {
         $rate = { param($v) if ($null -eq $v) { $null } else { [math]::Round($v / $dt, 1) } }
         $ops = & $D 'TotalOperations'; $rd = & $D 'TotalReads'; $wr = & $D 'TotalWrites'; $by = & $D 'TotalBytesTransferred'
         $mb = if ($null -ne $by) { $by / 1MB } else { $null }
-        $r = [ordered]@{ Kind = $b.Kind; Name = $b.Name; Server = $b.Server; IntervalSec = [math]::Round($dt, 1) }
+        $r = [ordered]@{ Kind = $b.Kind; Id = $b.Id; Name = $b.Name; Server = $b.Server; IntervalSec = [math]::Round($dt, 1) }
         switch ($b.Kind) {
             'Server' {
                 $feOps = & $D 'FrontEndTargetOperations'; $miOps = & $D 'MirrorTargetOperations'; $poOps = & $D 'PoolOperations'
@@ -1131,10 +1226,10 @@ function Measure-SsyPerformance([int]$Seconds = 30) {
 
 function Format-SsyMeasurement($m) {
     $cols = [ordered]@{
-        Server = 'Name', 'FeIOPS', 'FeLatMs', 'MirrorIOPS', 'MirrorLatMs', 'PoolIOPS', 'PoolLatMs', 'MBps', 'CacheWriteHitPct', 'CacheReadHitPct', 'PollerLoad', 'ReplMBToSend'
+        Server = 'Name', 'FeIOPS', 'FeLatMs', 'FeLatMsMax', 'MirrorIOPS', 'MirrorLatMs', 'MirrorLatMsMax', 'PoolIOPS', 'PoolLatMs', 'MBps', 'CacheWriteHitPct', 'CacheReadHitPct', 'PollerLoad', 'ReplMBToSend'
         VirtualDisk = 'Name', 'IOPS', 'ReadIOPS', 'WriteIOPS', 'MBps', 'AvgKB', 'CacheWriteHitPct', 'CacheReadHitPct'
         LogicalDisk = 'Name', 'IOPS', 'WriteIOPS', 'MBps', 'ReadLatMs', 'WriteLatMs', 'BackendLatMs', 'CacheWriteHitPct', 'PendingToMirror'
-        Pool = 'Name', 'IOPS', 'ReadIOPS', 'WriteIOPS', 'MBps', 'LatMs', 'ReadLatMs', 'WriteLatMs'
+        Pool = 'Name', 'IOPS', 'ReadIOPS', 'WriteIOPS', 'MBps', 'LatMs', 'LatMsMax', 'ReadLatMs', 'WriteLatMs'
         PhysicalDisk = 'Name', 'IOPS', 'MBps', 'LatMs', 'ReadLatMs', 'WriteLatMs', 'QueueLen'
         Port = 'Name', 'Role', 'IOPS', 'MBps', 'LatMs', 'ErrorsDelta', 'BusyDelta'
         Replication = 'Name', 'MBps', 'MBToSend', 'TimeLagSec', 'InitPct', 'BufferFreePct'
@@ -1142,11 +1237,11 @@ function Format-SsyMeasurement($m) {
     $titles = @{ Server = 'Server (Fe = Host-Zugriffe, Mirror = eingehende Spiegel-Schreibvorgänge)'; VirtualDisk = 'Virtuelle Disks'; LogicalDisk = 'Logical Disks (je Server)'; Pool = 'Disk-Pools'; PhysicalDisk = 'Pool-Disks'; Port = 'Frontend- und Spiegel-Ports'; Replication = 'Replikationen' }
     $sb = New-Object System.Text.StringBuilder
     foreach ($k in $cols.Keys) {
-        $g = @($m | Where-Object Kind -eq $k); if (-not $g.Count) { continue }
+        $g = @($m | Where-Object Kind -eq $k | Sort-Object @{ e = { if ($null -ne $_.IOPS) { [double]$_.IOPS } else { [double]$_.FeIOPS } }; Descending = $true }, Name); if (-not $g.Count) { continue }
         [void]$sb.AppendLine("=== $($titles[$k]) - Intervall $($g[0].IntervalSec) s ===")
         [void]$sb.AppendLine((($g | Select-Object $cols[$k] | Format-Table -AutoSize | Out-String -Width 400).Trim())); [void]$sb.AppendLine('')
     }
-    [void]$sb.AppendLine('Einheiten: IOPS = Operationen/s, MBps = MB/s, *LatMs = mittlere Antwortzeit in ms, *Pct = Prozent.')
+    [void]$sb.AppendLine("Einheiten: IOPS = Operationen/s, MBps = MB/s, *LatMs = mittlere Antwortzeit in ms, *Max = Spitzenwert des schlechtesten Teilintervalls (ca. $([int]$script:T.SampleSec) s, nur bei Last), *Pct = Prozent. Sortiert nach Last.")
     $sb.ToString()
 }
 
@@ -1163,9 +1258,11 @@ function Test-SsyPerformance($m) {
             }
             if ($s.PoolLatMs -ge $T.PoolWarnMs) { $cause += "eigenes Pool-Backend braucht $($s.PoolLatMs) ms" }
             if ($null -ne $s.CacheWriteHitPct -and $s.CacheWriteHitPct -lt $T.CacheHitWarnPct) { $cause += "Schreib-Cache-Trefferquote nur $($s.CacheWriteHitPct) %" }
-            $line = "$($s.Name): $($s.FeIOPS) IOPS von Hosts, mittlere Antwortzeit $($s.FeLatMs) ms"
+            $line = "$($s.Name): $($s.FeIOPS) IOPS von Hosts, mittlere Antwortzeit $($s.FeLatMs) ms$(if ($null -ne $s.FeLatMsMax) { " (Spitze $($s.FeLatMsMax) ms)" })"
             if ($x) { $why = if ($cause) { 'Wahrscheinliche Ursache: ' + ($cause -join '; ') } else { 'Keine eindeutige Ursache in Spiegel/Pool/Cache - Frontend-Netz und Host-Seite prüfen' }; Add-SsyCheck 'Leistung' 'Antwortzeit für Hosts' $s.Name $x "$($s.FeLatMs) ms bei $($s.FeIOPS) IOPS / $($s.MBps) MB/s" $why; $narr += "$line - zu hoch. $why." }
             else { Add-SsyCheck 'Leistung' 'Antwortzeit für Hosts' $s.Name 'OK' "$($s.FeLatMs) ms bei $($s.FeIOPS) IOPS"; $narr += "$line - im grünen Bereich." }
+            # Mittelwert unauffällig, aber kurze Spitzen über der kritischen Grenze: Hosts spüren das als Hänger
+            if (-not $x -and $null -ne $s.FeLatMsMax -and $s.FeLatMsMax -ge $T.FeCritMs) { Add-SsyCheck 'Leistung' 'Latenzspitzen für Hosts' $s.Name 'Warnung' "Mittel $($s.FeLatMs) ms, Spitze $($s.FeLatMsMax) ms (schlechtestes von $($s.Intervals) Intervallen à ca. $([int]$T.SampleSec) s)" 'Kurzzeitige Engpässe: Messung unter Last wiederholen und Spitzen den Ebenen zuordnen (Spiegel, Pool, Disks in den Messwerten, Spalten *Max)' }
         }
         if ($s.MirrorIOPS -ge $T.MinIops) {
             $x = & $sev $s.MirrorLatMs $T.MirrorWarnMs $T.MirrorCritMs
@@ -1174,6 +1271,7 @@ function Test-SsyPerformance($m) {
                 $rec = if ($cacheOk -and $poolOk) { "Cache ($($s.CacheWriteHitPct) % Treffer) und Pool ($($s.PoolLatMs) ms) auf $($s.Name) sind unauffällig - die Zeit geht auf der Spiegelstrecke verloren (NIC-Typ, Subnetz-Design, CPU-Last, iSCSI-Einstellungen; siehe Netzwerk/Spiegelstrecke)" } else { "Ziel $($s.Name) kann nicht schnell genug aufnehmen (Cache-Treffer $($s.CacheWriteHitPct) %, Pool $($s.PoolLatMs) ms) - RAM/Cache und Backend dort prüfen" }
                 Add-SsyCheck 'Leistung' 'Spiegel-Schreiblatenz' $s.Name $x "$($s.MirrorLatMs) ms bei $($s.MirrorIOPS) Spiegel-IOPS (jeder Host-Schreibvorgang wartet darauf)" $rec
             } else { Add-SsyCheck 'Leistung' 'Spiegel-Schreiblatenz' $s.Name 'OK' "$($s.MirrorLatMs) ms bei $($s.MirrorIOPS) IOPS" }
+            if (-not $x -and $null -ne $s.MirrorLatMsMax -and $s.MirrorLatMsMax -ge $T.MirrorCritMs) { Add-SsyCheck 'Leistung' 'Latenzspitzen Spiegel' $s.Name 'Warnung' "Mittel $($s.MirrorLatMs) ms, Spitze $($s.MirrorLatMsMax) ms (schlechtestes von $($s.Intervals) Intervallen)" 'Kurzzeitige Engpässe auf der Spiegelstrecke oder beim Spiegelziel - Netz und Ziel-Backend in diesem Zeitraum prüfen' }
         }
         if ($s.PoolIOPS -ge 1) { $x = & $sev $s.PoolLatMs $T.PoolWarnMs $T.PoolCritMs; if ($x) { Add-SsyCheck 'Leistung' 'Pool-Backend-Latenz' $s.Name $x "$($s.PoolLatMs) ms bei $($s.PoolIOPS) Ops/s" 'Darunterliegenden Speicher (RAID, Disks, Datastore) prüfen oder Last verteilen' } else { Add-SsyCheck 'Leistung' 'Pool-Backend-Latenz' $s.Name 'OK' "$($s.PoolLatMs) ms" } }
         if ($null -ne $s.CacheWriteHitPct -and $s.CacheWriteHitPct -lt $T.CacheHitWarnPct -and ($s.FeIOPS + $s.MirrorIOPS) -ge $T.MinIops) { Add-SsyCheck 'Leistung' 'Schreib-Cache-Trefferquote' $s.Name 'Warnung' "$($s.CacheWriteHitPct) %" 'Cache läuft voll: Backend schreibt nicht schnell genug weg oder zu wenig RAM für Cache' }
@@ -1205,6 +1303,10 @@ function Test-SsyPerformance($m) {
         if ($p.BusyDelta -gt 0) { Add-SsyCheck 'Leistung' 'Port überlastet' $p.Name 'Warnung' "$($p.BusyDelta) Busy-Antworten" 'Last auf weitere Ports verteilen' }
         if ($p.IOPS -ge $T.MinIops -and $p.LatMs -ge $T.PortWarnMs) { Add-SsyCheck 'Leistung' 'Port-Antwortzeit' $p.Name 'Warnung' "$($p.LatMs) ms ($($p.Role)) bei $($p.IOPS) IOPS" 'Latenz entsteht hinter dem Port (Cache/Spiegel/Backend) oder im Netz' }
     }
+    $topV = @($m | Where-Object { $_.Kind -eq 'VirtualDisk' -and $_.IOPS -ge $T.MinIops } | Sort-Object { [double]$_.IOPS } -Descending | Select-Object -First ([int]$T.TopN))
+    if ($topV.Count) { $narr += "Meiste Last (vDisks): " + (($topV | ForEach-Object { "$($_.Name) $($_.IOPS) IOPS/$($_.MBps) MB/s" }) -join '; ') + '.' }
+    $slowL = @($m | Where-Object { $_.Kind -eq 'LogicalDisk' -and $_.IOPS -ge $T.MinIops -and $null -ne $_.WriteLatMs } | Sort-Object { [double]$_.WriteLatMs } -Descending | Select-Object -First 3)
+    if ($slowL.Count -and [double]$slowL[0].WriteLatMs -ge $T.MirrorWarnMs) { $narr += "Höchste Schreiblatenz (vDisk je Server): " + (($slowL | ForEach-Object { "$($_.Name) $($_.WriteLatMs) ms" }) -join '; ') + '.' }
     foreach ($r in $m | Where-Object Kind -eq 'Replication') { if ($r.MBps -gt 0) { $narr += "Replikation $($r.Name): $($r.MBps) MB/s übertragen, $($r.MBToSend) MB ausstehend$(if ($r.InitPct) { ", Initialisierung $($r.InitPct) %" })." } }
     $script:PerfNarrative = $narr -join "`r`n"
 }
@@ -1235,6 +1337,8 @@ function Get-SsyAssessment {
     [void]$sb.AppendLine("Gesamtbewertung: $grade ($score von 100 Punkten)")
     [void]$sb.AppendLine("Kritisch: $crit   Warnungen: $warn   Hinweise: $info   OK: $ok")
     [void]$sb.AppendLine($verdict)
+    $acc = @($all | Where-Object { $_.Accepted })
+    if ($acc.Count) { [void]$sb.AppendLine("$($acc.Count) Befund(e) per Ausnahmeliste akzeptiert (Status OK, ursprünglicher Status und Grund im Ergebnis).") }
     if ($toolGaps.Count) { [void]$sb.AppendLine("ACHTUNG: Ergebnis unvollständig - $($toolGaps.Count) Abfrage(n)/Prüfung(en) konnten nicht ausgeführt werden (Bereich 'Tool'). Dort kann sich ein Problem verbergen.") }
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine("Verfügbarkeit: $(& $area @('Verfügbarkeit','vDisks & Spiegel','Host-Pfade'))  |  Leistung: $(& $area @('Leistung','Spiegelstrecke','Server & Cache'))  |  Schutz/DR: $(& $area @('Replikation & Schutz'))  |  Betrieb: $(& $area @('Betrieb','Lizenz & Software','Monitore & Alarme','Windows','Netzwerk','Pools & Disks'))")
@@ -1280,9 +1384,20 @@ function ConvertTo-SsyHtml($Result) {
     'pre{background:#f6f6f6;padding:12px;border-radius:6px;white-space:pre-wrap;font-family:Consolas,monospace;font-size:12px;overflow-x:auto}' +
     'table{border-collapse:collapse;width:100%;font-size:13px}th,td{border:1px solid #ddd;padding:5px 7px;text-align:left;vertical-align:top}th{background:#f0f0f0;position:sticky;top:0}' +
     'tr.Kritisch{background:#f8d7da}tr.Warnung{background:#fff3cd}tr.Info{background:#e7f1ff}tr.OK{background:#eef8f0}details{margin:6px 0}' +
-    '@media (prefers-color-scheme:dark){body{background:#1e1e1e;color:#ddd}pre,.tile{background:#2a2a2a}th{background:#333}th,td{border-color:#444}tr.Kritisch{background:#5a2328}tr.Warnung{background:#5a4a1a}tr.Info{background:#1f3550}tr.OK{background:#1f3a28}}'
-    $tiles = foreach ($t in $a.Categories) { "<div class='tile' style='border-left-color:$($cc[$t.Worst])'><b>$(& $enc $t.Category)</b><br>$($t.Critical) K · $($t.Warnings) W · $($t.Infos) I · $($t.Ok) OK</div>" }
-    $rows = foreach ($c in $Result.Checks) { "<tr class='$($c.Status)'><td>$(& $enc $c.Status)</td><td>$(& $enc $c.Category)</td><td>$(& $enc $c.Check)</td><td>$(& $enc $c.Object)</td><td>$(& $enc $c.Result)$(if ($c.Details) { "<details><summary>Details</summary><pre>$(& $enc $c.Details)</pre></details>" })</td><td>$(& $enc $c.Recommendation)</td></tr>" }
+    '@media (prefers-color-scheme:dark){body{background:#1e1e1e;color:#ddd}pre,.tile{background:#2a2a2a}th{background:#333}th,td{border-color:#444}tr.Kritisch{background:#5a2328}tr.Warnung{background:#5a4a1a}tr.Info{background:#1f3550}tr.OK{background:#1f3a28}#flt input,#flt select{background:#2a2a2a;color:#ddd;border-color:#555}}' +
+    '.tile{cursor:pointer}#flt{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:8px 0;font-size:13px}#flt input[type=search]{min-width:220px}#flt input,#flt select{padding:3px 6px;border:1px solid #bbb;border-radius:4px}tr.acc td{font-style:italic}' +
+    '@media print{#flt{display:none}}'
+    # Filter im Bericht: Status, Bereich, Volltext; Kachel-Klick wählt den Bereich. Ohne JavaScript bleiben alle Zeilen sichtbar.
+    $js = 'function f(){var s={};document.querySelectorAll("#flt input[type=checkbox]").forEach(function(c){s[c.value]=c.checked});var k=document.getElementById("fcat").value,q=document.getElementById("fq").value.toLowerCase(),n=0,t=0;' +
+    'document.querySelectorAll("#bef tr[data-st]").forEach(function(r){t++;var v=s[r.getAttribute("data-st")]&&(!k||r.getAttribute("data-cat")===k)&&(!q||r.textContent.toLowerCase().indexOf(q)>=0);r.style.display=v?"":"none";if(v)n++});' +
+    'document.getElementById("fn").textContent=n+" von "+t+" Befunden"}' +
+    'function fc(c){document.getElementById("fcat").value=c;document.querySelectorAll("#flt input[type=checkbox]").forEach(function(x){x.checked=true});f();document.getElementById("bef").scrollIntoView()}' +
+    'document.addEventListener("DOMContentLoaded",f);'
+    $tiles = foreach ($t in $a.Categories) { "<div class='tile' data-cat='$(& $enc $t.Category)' onclick='fc(this.getAttribute(&quot;data-cat&quot;))' title='Befunde dieses Bereichs zeigen' style='border-left-color:$($cc[$t.Worst])'><b>$(& $enc $t.Category)</b><br>$($t.Critical) K · $($t.Warnings) W · $($t.Infos) I · $($t.Ok) OK</div>" }
+    $catOpts = ($a.Categories | ForEach-Object { "<option value='$(& $enc $_.Category)'>$(& $enc $_.Category)</option>" }) -join ''
+    $stBoxes = ('Kritisch', 'Warnung', 'Info', 'OK' | ForEach-Object { "<label><input type='checkbox' value='$_'$(if ($_ -ne 'OK') { ' checked' }) onchange='f()'> $_</label>" }) -join ' '
+    $filter = "<div id='flt'>$stBoxes <select id='fcat' onchange='f()'><option value=''>Alle Bereiche</option>$catOpts</select> <input type='search' id='fq' placeholder='Suche …' oninput='f()'> <span id='fn'></span></div>"
+    $rows = foreach ($c in $Result.Checks) { "<tr class='$($c.Status)$(if ($c.Accepted) { ' acc' })' data-st='$($c.Status)' data-cat='$(& $enc $c.Category)'><td>$(& $enc $c.Status)</td><td>$(& $enc $c.Category)</td><td>$(& $enc $c.Check)</td><td>$(& $enc $c.Object)</td><td>$(& $enc $c.Result)$(if ($c.Details) { "<details><summary>Details</summary><pre>$(& $enc $c.Details)</pre></details>" })</td><td>$(& $enc $c.Recommendation)</td></tr>" }
     $cmp = if ($Result.Comparison) { "<h2>Vergleich mit früherem Bericht</h2><pre>$(& $enc $Result.Comparison)</pre>" } else { '' }
     @"
 <!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SANsymphony Diagnose $(& $enc $Result.Server)</title><style>$css</style></head><body>
@@ -1291,22 +1406,24 @@ function ConvertTo-SsyHtml($Result) {
 <div class="tiles">$($tiles -join '')</div>
 <pre>$(& $enc $a.Summary)</pre>
 $cmp
-<h2>Befunde</h2><table><tr><th>Status</th><th>Bereich</th><th>Prüfung</th><th>Objekt</th><th>Ergebnis</th><th>Empfehlung</th></tr>
+<h2>Befunde</h2>$filter<table id="bef"><tr><th>Status</th><th>Bereich</th><th>Prüfung</th><th>Objekt</th><th>Ergebnis</th><th>Empfehlung</th></tr>
 $($rows -join "`n")
 </table>
+<script>$js</script>
 <h2>Messwerte</h2><pre>$(& $enc $Result.MeasurementText)</pre>
 <h2>Bestand</h2><pre>$(& $enc $Result.InventoryText)</pre>
 </body></html>
 "@
 }
 
-function Invoke-SsyDiagnosis([int]$Seconds = 30, [switch]$SkipPerformance, [switch]$DeepAnalysis, [string]$ToolVersion = '', $Compare = $null, [string]$ExportRaw, [string]$ImportRaw) {
+function Invoke-SsyDiagnosis([int]$Seconds = 30, [switch]$SkipPerformance, [switch]$DeepAnalysis, [string]$ToolVersion = '', $Compare = $null, [string]$ExportRaw, [string]$ImportRaw, [string]$ConfigPath) {
     $script:Checks = New-Object System.Collections.Generic.List[object]
     $script:Inventory = New-Object System.Text.StringBuilder
     $script:PerfNarrative = ''
     $script:PerfFailures = New-Object System.Collections.Generic.List[string]
     $script:ReplUnknown = $false
     $script:Raw = $null; $script:RawPhase = 'Check'; $script:RefTime = $null
+    Import-SsyConfig $ConfigPath
     try {
         if ($ImportRaw) {
             Write-SsyProgress 2 'Lade Rohdaten für die Offline-Analyse …'; Import-SsyRawData $ImportRaw
@@ -1334,6 +1451,7 @@ function Invoke-SsyDiagnosis([int]$Seconds = 30, [switch]$SkipPerformance, [swit
         if ($script:PerfFailures.Count) {
             Add-SsyCheck 'Tool' 'Leistungszähler' $script:Group.Caption 'Info' "Für $($script:PerfFailures.Count) Objekt(e) waren keine Leistungszähler lesbar - Kapazitäts-, Resync-, Replikations- und Leistungswerte fehlen dort" 'Dienst DataCore Executive prüfen; ggf. Messung wiederholen' ("Objekt-IDs (max. 20):`r`n" + (($script:PerfFailures | Select-Object -First 20) -join "`r`n"))
         }
+        Set-SsyExceptions
         $checks =@($script:Checks.ToArray() | Sort-Object @{ e = 'Rank'; Descending = $true }, Category, Check, Object)
         $off = Test-SsyOffline
         $res = [pscustomobject]@{
@@ -1439,7 +1557,7 @@ function ConvertTo-SsyJson($Result) {
     # Windows PowerShell 5.1 schreibt Arrays sonst als {"value":[...],"Count":n}
     Remove-TypeData -TypeName System.Array -ErrorAction SilentlyContinue
     $Result | Select-Object Time, Server, Group, Seconds, ToolVersion,
-    @{ n = 'Checks'; e = { $_.Checks | Select-Object Status, Rank, Category, Check, Object, Result, Recommendation, Details } },
+    @{ n = 'Checks'; e = { $_.Checks | Select-Object Status, Rank, Category, Check, Object, Result, Recommendation, Details, Accepted } },
     @{ n = 'Measurements'; e = { $_.Measurements } }, @{ n = 'Assessment'; e = { $_.Assessment } }, MeasurementText, InventoryText, Comparison | ConvertTo-Json -Depth 6
 }
 #endregion
@@ -1615,7 +1733,8 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
         $sync = [hashtable]::Synchronized(@{ Progress = 0; Status = 'Starte …'; Done = $false; Result = $null; Error = $null; RawError = $null; Log = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList)) })
         $rs = [runspacefactory]::CreateRunspace(); $rs.ApartmentState = 'MTA'; $rs.Open(); $rs.SessionStateProxy.SetVariable('sync', $sync)
         $ps = [powershell]::Create(); $ps.Runspace = $rs
-        [void]$ps.AddScript($CoreScript + "`nInvoke-SsyDiagnosis -ToolVersion '$ToolVersion' $ArgText | Out-Null")
+        $cfgArg = if ($ConfigPath) { " -ConfigPath $(& $quote $ConfigPath)" } else { '' }
+        [void]$ps.AddScript($CoreScript + "`nInvoke-SsyDiagnosis -ToolVersion '$ToolVersion' $ArgText$cfgArg | Out-Null")
         $script:Job = @{ PS = $ps; RS = $rs; Sync = $sync; Handle = $ps.BeginInvoke(); Offline = $Offline }
         $timer.Start()
     }
@@ -1714,7 +1833,7 @@ if ($NoGui) {
     . ([scriptblock]::Create($CoreScript))
     $old = $null
     if ($CompareWith) { try { $old = Get-Content $CompareWith -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json } catch { Write-Host "Vergleichsdatei nicht lesbar: $($_.Exception.Message)" -ForegroundColor Yellow } }
-    try { $r = Invoke-SsyDiagnosis -Seconds $Seconds -SkipPerformance:$SkipPerformance -DeepAnalysis:$DeepAnalysis -ToolVersion $ToolVersion -Compare $old -ExportRaw $ExportRaw -ImportRaw $ImportRaw; if ($ExportRaw -and (Test-Path $ExportRaw)) { "Rohdaten gespeichert: $ExportRaw" } }
+    try { $r = Invoke-SsyDiagnosis -Seconds $Seconds -SkipPerformance:$SkipPerformance -DeepAnalysis:$DeepAnalysis -ToolVersion $ToolVersion -Compare $old -ExportRaw $ExportRaw -ImportRaw $ImportRaw -ConfigPath $ConfigPath; if ($ExportRaw -and (Test-Path $ExportRaw)) { "Rohdaten gespeichert: $ExportRaw" } }
     catch { Write-Host "FEHLER: Diagnose nicht möglich: $($_.Exception.Message)" -ForegroundColor Red; exit 3 }
     ''; $r.Assessment.Summary; ''
     ($r.Assessment.Categories | Format-Table Category, Worst, Critical, Warnings, Infos, Ok -AutoSize | Out-String).TrimEnd(); ''

@@ -1,0 +1,23 @@
+{
+  "_Hinweis": "Beispiel. Als SsyDiagnose.config.json neben SsyDiagnose.ps1 speichern (wird automatisch geladen) oder mit -ConfigPath angeben. Felder mit _ am Anfang werden ignoriert.",
+  "Schwellwerte": {
+    "PoolFreeWarnPct": 25,
+    "PoolFreeCritPct": 10,
+    "FeWarnMs": 10,
+    "FeCritMs": 20,
+    "MirrorWarnMs": 5,
+    "RttWarnMs": 1
+  },
+  "Ausnahmen": [
+    {
+      "Pruefung": "Delayed ACK",
+      "Objekt": "*",
+      "Grund": "Beispiel: vom Kunden bewusst so belassen",
+      "Bis": "2027-06-30"
+    },
+    {
+      "Pruefung": "Witness (Split-Brain-Schutz)",
+      "Grund": "Beispiel: Witness ist beim Kunden nicht gewünscht"
+    }
+  ]
+}

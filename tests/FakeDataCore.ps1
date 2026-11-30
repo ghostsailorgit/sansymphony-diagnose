@@ -108,10 +108,12 @@ function Initialize-SsyFakeDataCore {
         [CmdletBinding()] param($Object)
         $id = "$Object"; $n = [int]$global:SsyFake.PerfCalls[$id] + 1; $global:SsyFake.PerfCalls[$id] = $n
         $free = if ($id -like 'S2:*') { 15 } else { 41 }
+        # Optional eine einzelne Latenzspitze für SDS-A ab dem 3. Abruf: Intervall 2->3 hat ~25 ms, das Mittel über 3 Intervalle ~8,6 ms
+        $spike = if ($global:SsyFake.Spike -and $id -eq 'S1' -and $n -ge 3) { 25000 } else { 0 }
         New-SsyFake @{ CollectionTime = $global:SsyFake.Start.AddSeconds(10 * $n)
             TotalOperations = [uint64](1000 * $n); TotalReads = [uint64](400 * $n); TotalWrites = [uint64](600 * $n); TotalBytesTransferred = [uint64](1000 * $n * 8KB)
             TotalOperationsTime = [uint64](200 * $n); TotalReadTime = [uint64](80 * $n); TotalWriteTime = [uint64](120 * $n); TotalReadsTime = [uint64](80 * $n); TotalWritesTime = [uint64](120 * $n)
-            FrontEndTargetOperations = [uint64](1000 * $n); FrontEndTargetTotalOperationsTime = [uint64](300 * $n); MirrorTargetOperations = [uint64](500 * $n); MirrorTargetTotalOperationsTime = [uint64](50 * $n)
+            FrontEndTargetOperations = [uint64](1000 * $n); FrontEndTargetTotalOperationsTime = [uint64](300 * $n + $spike); MirrorTargetOperations = [uint64](500 * $n); MirrorTargetTotalOperationsTime = [uint64](50 * $n)
             PoolOperations = [uint64](800 * $n); PoolTotalOperationsTime = [uint64](160 * $n); TargetBytesTransferred = [uint64](1000 * $n * 8KB); TargetOperations = [uint64](1000 * $n); TargetTotalOperationsTime = [uint64](300 * $n)
             CacheWriteHits = [uint64](990 * $n); CacheWriteMisses = [uint64](10 * $n); CacheReadHits = [uint64](900 * $n); CacheReadMisses = [uint64](100 * $n)
             CacheBackendTotalOperations = [uint64](500 * $n); CacheBackendTotalOperationsTime = [uint64](100 * $n)

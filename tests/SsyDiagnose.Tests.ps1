@@ -172,13 +172,78 @@ Describe 'Vollständiger Lauf gegen nachgebildetes DataCore' {
     }
 }
 
+Describe 'Leistung: Spitzenwerte aus Teilintervallen' {
+    BeforeAll {
+        Initialize-SsyFakeDataCore
+        $global:SsyFake.Spike = $true
+        $cfg = Join-Path $TestDrive 'sample.config.json'
+        @{ Schwellwerte = @{ SampleSec = 1 } } | ConvertTo-Json | Set-Content -Path $cfg -Encoding UTF8
+        $script:PerfRes = & $script:Core { param($p) Invoke-SsyDiagnosis -Seconds 3 -ToolVersion 'test' -ConfigPath $p } $cfg
+        $script:SrvA = $script:PerfRes.Measurements | Where-Object { $_.Kind -eq 'Server' -and $_.Name -eq 'SDS-A' }
+    }
+    It 'misst in 3 Teilintervallen' { $script:SrvA.Intervals | Should -Be 3 }
+    It 'hält den Mittelwert unter der Warnschwelle' { $script:SrvA.FeLatMs | Should -BeLessThan 10 }
+    It 'erfasst die Spitze im schlechtesten Intervall' { $script:SrvA.FeLatMsMax | Should -BeGreaterThan 20 }
+    It 'warnt vor Latenzspitzen, obwohl das Mittel unauffällig ist' {
+        ($script:PerfRes.Checks | Where-Object { $_.Check -eq 'Antwortzeit für Hosts' -and $_.Object -eq 'SDS-A' }).Status | Should -Be 'OK'
+        ($script:PerfRes.Checks | Where-Object { $_.Check -eq 'Latenzspitzen für Hosts' -and $_.Object -eq 'SDS-A' }).Status | Should -Be 'Warnung'
+    }
+    It 'nennt die vDisks mit der meisten Last' { $script:PerfRes.Assessment.Summary | Should -Match 'Meiste Last \(vDisks\): VD-' }
+    It 'zeigt Spitzenwerte in den Messwerten' { $script:PerfRes.MeasurementText | Should -Match 'FeLatMsMax' }
+}
+
+Describe 'Konfigurationsdatei und Ausnahmeliste' {
+    BeforeAll {
+        Initialize-SsyFakeDataCore
+        $cfg = Join-Path $TestDrive 'test.config.json'
+        @{
+            Schwellwerte = @{ PoolFreeWarnPct = 50; GibtEsNicht = 1 }
+            Ausnahmen    = @(
+                @{ Pruefung = 'Konfigurationssicherung'; Objekt = 'SDS-B'; Grund = 'Sicherung läuft extern' }
+                @{ Pruefung = 'Schreib-Cache-Modus'; Grund = 'abgelaufene Ausnahme'; Bis = '2020-01-01' }
+                @{ Pruefung = 'Ohne Grund' }
+            )
+        } | ConvertTo-Json -Depth 4 | Set-Content -Path $cfg -Encoding UTF8
+        $script:CfgRes = & $script:Core { param($p) Invoke-SsyDiagnosis -SkipPerformance -ToolVersion 'test' -ConfigPath $p } $cfg
+        $script:F = { param($cat, $check, $obj) $script:CfgRes.Checks | Where-Object { $_.Category -eq $cat -and $_.Check -eq $check -and ($null -eq $obj -or $_.Object -eq $obj) } }
+    }
+    It 'wendet geänderte Schwellwerte an (41 % frei < 50 % = Warnung)' { (& $script:F 'Pools & Disks' 'Freie Kapazität' 'Pool1 on SDS-A').Status | Should -Be 'Warnung' }
+    It 'meldet unbekannte Schwellwerte' { (& $script:F 'Tool' 'Konfigurationsdatei' $null).Result | Should -Match 'GibtEsNicht' }
+    It 'akzeptiert einen Befund per Ausnahme' {
+        $c = & $script:F 'Betrieb' 'Konfigurationssicherung' 'SDS-B'
+        $c.Status | Should -Be 'OK'
+        $c.Accepted | Should -Match 'Warnung'
+        $c.Result | Should -Match 'Sicherung läuft extern'
+    }
+    It 'lässt abgelaufene Ausnahmen nicht greifen und meldet sie' {
+        (& $script:F 'Server & Cache' 'Schreib-Cache-Modus' 'SDS-B').Status | Should -Be 'Kritisch'
+        @(& $script:F 'Betrieb' 'Ausnahme abgelaufen' $null).Count | Should -Be 1
+    }
+    It 'meldet unvollständige Ausnahmen' { (& $script:F 'Tool' 'Ausnahmeliste' $null).Result | Should -Match '1 Ausnahme' }
+    It 'nennt akzeptierte Befunde in der Zusammenfassung' { $script:CfgRes.Assessment.Summary | Should -Match 'akzeptiert' }
+    It 'setzt die Schwellwerte beim nächsten Lauf ohne Konfiguration zurück' {
+        $r = & $script:Core { Invoke-SsyDiagnosis -SkipPerformance -ToolVersion 'test' }
+        ($r.Checks | Where-Object { $_.Check -eq 'Freie Kapazität' -and $_.Object -eq 'Pool1 on SDS-A' }).Status | Should -Be 'OK'
+    }
+    It 'Beispiel-Konfiguration im Repository ist gültig' {
+        $ex = Join-Path $script:Root 'src\SsyDiagnose.config.example.json'
+        $r = & $script:Core { param($p) $script:Checks = New-Object System.Collections.Generic.List[object]; Import-SsyConfig $p; @{ T = $script:T; E = @($script:Exceptions); C = @($script:Checks.ToArray()) } } $ex
+        $r.C | Should -BeNullOrEmpty
+        $r.E.Count | Should -Be 2
+        $r.T.PoolFreeWarnPct | Should -Be 25
+    }
+}
+
 Describe 'Rohdaten: Aufzeichnen und offline auswerten' {
     BeforeAll {
         Initialize-SsyFakeDataCore
         $script:RawZip = Join-Path $TestDrive 'rohdaten.zip'
-        $script:Live = & $script:Core { param($p) $script:RawCmdTypes = 'Function'; try { Invoke-SsyDiagnosis -Seconds 1 -ToolVersion 'test' -ExportRaw $p } finally { $script:RawCmdTypes = 'Cmdlet' } } $script:RawZip
+        $global:SsyFake.Spike = $true   # mit mehreren Teilintervallen, damit auch deren Wiedergabe geprüft wird
+        $script:RawCfg = Join-Path $TestDrive 'raw.config.json'
+        @{ Schwellwerte = @{ SampleSec = 1 } } | ConvertTo-Json | Set-Content -Path $script:RawCfg -Encoding UTF8
+        $script:Live = & $script:Core { param($p, $c) $script:RawCmdTypes = 'Function'; try { Invoke-SsyDiagnosis -Seconds 3 -ToolVersion 'test' -ExportRaw $p -ConfigPath $c } finally { $script:RawCmdTypes = 'Cmdlet' } } $script:RawZip $script:RawCfg
         Remove-SsyFakeDataCore   # offline darf nichts mehr von den Nachbildungen benutzt werden
-        $script:Off = & $script:Core { param($p) Invoke-SsyDiagnosis -ToolVersion 'test' -ImportRaw $p } $script:RawZip
+        $script:Off = & $script:Core { param($p, $c) Invoke-SsyDiagnosis -ToolVersion 'test' -ImportRaw $p -ConfigPath $c } $script:RawZip $script:RawCfg
         $script:Key = { param($c) "$($c.Category)|$($c.Check)|$($c.Object)|$($c.Status)|$($c.Result)" }
     }
     It 'schreibt eine Rohdaten-ZIP' { Test-Path $script:RawZip | Should -BeTrue }
@@ -216,10 +281,14 @@ Describe 'Rohdaten: Aufzeichnen und offline auswerten' {
 
 Describe 'Kommandozeile' {
     It 'Demo-Modus ohne Oberfläche schreibt einen JSON-Bericht' {
-        $json = Join-Path $TestDrive 'demo.json'
-        $r = Invoke-SsyTool @('-Demo', '-NoGui', '-JsonPath', $json)
+        $json = Join-Path $TestDrive 'demo.json'; $html = Join-Path $TestDrive 'demo.html'
+        $r = Invoke-SsyTool @('-Demo', '-NoGui', '-JsonPath', $json, '-ReportPath', $html)
         $r.Output | Should -Match 'Gesamtbewertung'
         (Get-Content $json -Raw -Encoding UTF8 | ConvertFrom-Json).Assessment.Grade | Should -Not -BeNullOrEmpty
+        $h = Get-Content $html -Raw -Encoding UTF8
+        $h | Should -Match "id='flt'"
+        $h | Should -Match 'data-st=.Warnung.'
+        $h | Should -Match '<script>function f\(\)'
     }
     It 'endet ohne SANsymphony mit Exit-Code 3' {
         $r = Invoke-SsyTool @('-NoGui', '-SkipPerformance')

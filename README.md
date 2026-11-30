@@ -97,6 +97,19 @@ Weitere Funktionen: Ampel mit Punktzahl, Kacheln je Bereich (Klick filtert), Ges
 | `-ReportPath` / `-JsonPath` | Bericht als HTML / JSON speichern |
 | `-CompareWith datei.json` | mit früherem Lauf vergleichen |
 | `-Demo` | Beispieldaten, kein SANsymphony nötig |
+| `-ExportRaw datei.zip` | Rohdaten des Laufs für die Offline-Analyse speichern |
+| `-ImportRaw datei.zip` | gespeicherte Rohdaten offline auswerten (kein SANsymphony, keine Adminrechte nötig) |
+
+### Offline-Analyse
+
+Mit **Rohdaten speichern** (Oberfläche) bzw. `-ExportRaw` zeichnet das Tool alle Antworten der DataCore-Cmdlets eines Laufs auf, einschließlich der Leistungszähler. Diese Datei lässt sich später auf einem beliebigen Windows-Rechner erneut auswerten – über **Offline-Analyse …** oder `-ImportRaw` –, auch mit einer neueren Tool-Version, die zusätzliche Prüfungen kennt:
+
+```powershell
+.\SsyDiagnose.ps1 -NoGui -ExportRaw C:\Temp\rohdaten.zip          # beim Kunden
+.\SsyDiagnose.ps1 -ImportRaw C:\Temp\rohdaten.zip -ReportPath C:\Temp\bericht.html   # später, irgendwo
+```
+
+Offline entfallen die Prüfungen, die den Server selbst brauchen (Windows, Netzwerkkarten, Spiegelstrecke, Uhrzeit); der Bericht weist das im Bereich **Tool** aus. Alter von Lizenz, Alarmen und Snapshots wird auf den Zeitpunkt der Aufzeichnung bezogen.
 
 Exit-Code ohne Oberfläche (für geplante Aufgaben und Monitoring): `0` = Grün, `1` = Gelb, `2` = Rot, `3` = Diagnose nicht möglich (z. B. keine Administratorrechte).
 
@@ -110,6 +123,7 @@ Konnte eine Abfrage nicht ausgeführt werden oder fehlt eine erwartete Eigenscha
 - **Ping-/MTU-Tests** senden einige ICMP-Pakete zwischen den eigenen Spiegel-IPs.
 - **Laufzeitmessung der Spiegelstrecke** baut je Spiegelpfad elf kurze TCP-Verbindungen zum iSCSI-Port 3260 des Partners auf und schließt sie sofort wieder – ohne iSCSI-Anmeldung.
 - Berichte enthalten Servernamen, IP-Adressen und Konfiguration – behandeln Sie sie wie Kundendaten.
+- **Rohdaten** (`-ExportRaw`) enthalten die vollständige SANsymphony-Konfiguration (Server, Hosts, IQNs/WWNs, IP-Adressen) – erst recht wie Kundendaten behandeln und nicht in Issues hochladen.
 
 ## Voraussetzungen
 

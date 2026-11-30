@@ -10,6 +10,8 @@ Schwerpunkt: keine stillen Lücken mehr – was nicht geprüft werden konnte, wi
 - Bereich **Tool**: gescheiterte oder in der SANsymphony-Version fehlende Abfragen, fehlende Objekteigenschaften (Datenmodell-Prüfung), nicht lesbare Leistungszähler und Snapshots ohne Zeitstempel werden gemeldet. Tool-Befunde zählen nicht zur Punktzahl; die Zusammenfassung meldet „Ergebnis unvollständig“.
 - Spiegelstrecke: Laufzeit unter 1 ms per TCP-Verbindungsaufbau zu Port 3260 (Median/Max aus 10 Messungen), Schwellwerte `RttWarnMs` = 1 und `RttCritMs` = 5.
 - Konsolenmodus: Prüfung auf Administratorrechte und Exit-Codes (0 Grün, 1 Gelb, 2 Rot, 3 Diagnose nicht möglich).
+- **Offline-Analyse**: „Rohdaten speichern“ bzw. `-ExportRaw datei.zip` zeichnet alle Antworten der DataCore-Cmdlets eines Laufs auf (inkl. Leistungszähler und Fehler); „Offline-Analyse …“ bzw. `-ImportRaw datei.zip` wertet sie auf einem beliebigen Rechner erneut aus – ohne SANsymphony und ohne Administratorrechte, auch mit neuerer Tool-Version. Prüfungen, die den Server selbst brauchen (Windows, Netzwerk, Spiegelstrecke, Uhrzeit), entfallen offline und werden im Bereich „Tool“ genannt; Altersprüfungen beziehen sich auf den Aufzeichnungszeitpunkt.
+- Oberfläche: Schalter „Rohdaten speichern“ und Schaltfläche „Offline-Analyse …“; „Tiefenanalyse“ kürzer beschriftet (Details im Tooltip).
 - Virenschutz: Erkennung eines anderen Virenschutzes bzw. Defender im Passivmodus; Prozess-Ausnahmen werden angezeigt.
 
 ### Geändert

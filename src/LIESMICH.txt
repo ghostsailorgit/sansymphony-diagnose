@@ -15,7 +15,13 @@ Start
    - "Tiefenanalyse": 20 s Paketmitschnitt (pktmon) der iSCSI-Anmeldungen; erkennt Hosts
      oder Partner, die sich mit falscher Quell-IP anmelden. Läuft nur, wenn kein anderer
      Mitschnitt und keine pktmon-Filter aktiv sind.
+   - "Rohdaten speichern": zeichnet alle DataCore-Antworten des Laufs auf; nach dem Lauf
+     unter "Bericht speichern" als ZIP sichern (enthält die komplette Konfiguration -
+     wie Kundendaten behandeln)
 4. "Abbrechen" stoppt eine laufende Diagnose.
+5. "Offline-Analyse …" wertet eine gespeicherte Rohdaten-ZIP erneut aus - auch auf einem
+   anderen Rechner und mit neuerer Tool-Version. Windows-, Netzwerk-, Spiegelstrecken- und
+   Zeitprüfungen entfallen dabei (sie brauchen den Server selbst).
 
 Oberfläche
 ----------
@@ -35,6 +41,8 @@ Ohne Oberfläche
   powershell -ExecutionPolicy Bypass -File SsyDiagnose.ps1 -NoGui -Seconds 60 ^
      -ReportPath C:\Temp\bericht.html -JsonPath C:\Temp\bericht.json
   Weitere Schalter: -SkipPerformance  -DeepAnalysis  -CompareWith C:\Temp\alt.json
+                    -ExportRaw C:\Temp\rohdaten.zip   (Rohdaten für die Offline-Analyse speichern)
+                    -ImportRaw C:\Temp\rohdaten.zip   (offline auswerten; ohne SANsymphony/Adminrechte)
   Exit-Code: 0 = Grün, 1 = Gelb, 2 = Rot, 3 = Diagnose nicht möglich (z. B. keine Adminrechte)
 
 Bereiche und Prüfungen
@@ -84,6 +92,7 @@ Neu in 1.1.0 (Details: CHANGELOG im Repository)
 - Spiegelstrecke: Laufzeit unter 1 ms (TCP-Verbindungsaufbau zu Port 3260), Ping sprachunabhängig.
 - Genauere Firewall- und Virenschutz-Prüfung.
 - Ohne Oberfläche: Exit-Code 0 = Grün, 1 = Gelb, 2 = Rot, 3 = Diagnose nicht möglich.
+- Rohdaten speichern und offline auswerten (siehe oben).
 
 Demo ohne SANsymphony (Beispieldaten, keine Adminrechte nötig):
   powershell -ExecutionPolicy Bypass -File SsyDiagnose.ps1 -Demo

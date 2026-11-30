@@ -29,6 +29,8 @@ param(
     [string]$CompareWith,
     [switch]$Demo,
     [string]$CaptureDir,
+    [string]$ExportRaw,
+    [string]$ImportRaw,
     [switch]$BuildFormOnly
 )
 
@@ -135,19 +137,102 @@ function Test-SsyTcpPort([string]$HostName, [int]$Port, [int]$TimeoutMs = 2000) 
 }
 #endregion
 
-function Initialize-Ssy {
-    # Sind die Cmdlets schon geladen (Modul, Test-Attrappen), wird die DLL nicht gesucht
-    if (-not (Get-Command Connect-DcsServer -ErrorAction SilentlyContinue)) {
-        $dll = 'C:\Program Files\DataCore\Powershell Support\DataCore.Executive.Cmdlets.dll'
-        if (-not (Test-Path $dll)) {
-            $base = (Get-ItemProperty 'HKLM:\SOFTWARE\DataCore\SANsymphony' -ErrorAction SilentlyContinue).InstallPath
-            if ($base) { $alt = Join-Path (Split-Path $base -Parent) 'Powershell Support\DataCore.Executive.Cmdlets.dll'; if (Test-Path $alt) { $dll = $alt } }
-        }
-        if (-not (Test-Path $dll)) { throw 'DataCore-PowerShell-Cmdlets nicht gefunden. Das Tool muss auf einem SANsymphony-Server laufen.' }
-        Import-Module $dll -DisableNameChecking -WarningAction SilentlyContinue -ErrorAction Stop
+#region Rohdaten: Aufzeichnung und Offline-Analyse
+# Aufzeichnung: Jedes DataCore-Cmdlet (Get-/Connect-/Disconnect-Dcs*) wird durch eine gleichnamige Funktion ersetzt, die das echte
+# Cmdlet aufruft und Aufruf + Ergebnis (oder Fehler) mitschreibt. Offline: dieselben Funktionen liefern die aufgezeichneten Ergebnisse.
+# Die Prüfungen bleiben unverändert. Schlüssel = Phase + Cmdlet + Argumente; mehrfache Aufrufe (Leistungszähler) in Reihenfolge.
+$script:Raw = $null        # @{ Mode = 'Record'|'Replay'; Meta; Calls = @{ key = Liste }; Pos = @{ key = n } }
+$script:RawPhase = 'Check' # Check | Snap1 | Snap2 - trennt die zwei Leistungs-Schnappschüsse von den Prüfungen
+$script:RawCmds = @{}
+$script:RefTime = $null    # offline: Zeitpunkt der Aufzeichnung (für Alter von Lizenz, Alarmen, Snapshots)
+
+function Get-SsyNow { if ($script:RefTime) { $script:RefTime } else { Get-Date } }
+function Test-SsyOffline { $script:Raw -and $script:Raw.Mode -eq 'Replay' }
+function Get-SsyRawKey([string]$Name, $A) { ("$script:RawPhase|$Name " + ((@($A) | ForEach-Object { "$_" }) -join ' ')).Trim() }
+
+function Add-SsyRawCall([string]$Name, $A, $Data, [string]$ErrorText) {
+    $k = Get-SsyRawKey $Name $A
+    if (-not $script:Raw.Calls.ContainsKey($k)) { $script:Raw.Calls[$k] = New-Object System.Collections.ArrayList }
+    [void]$script:Raw.Calls[$k].Add([pscustomobject]@{ Key = $k; Ok = (-not $ErrorText); Error = $ErrorText; Data = @($Data) })
+}
+
+function Import-SsyCmdlets {
+    # Sind die Cmdlets schon geladen (Modul, Offline-Wiedergabe, Test-Attrappen), wird die DLL nicht gesucht
+    if (Get-Command Connect-DcsServer -ErrorAction SilentlyContinue) { return }
+    $dll = 'C:\Program Files\DataCore\Powershell Support\DataCore.Executive.Cmdlets.dll'
+    if (-not (Test-Path $dll)) {
+        $base = (Get-ItemProperty 'HKLM:\SOFTWARE\DataCore\SANsymphony' -ErrorAction SilentlyContinue).InstallPath
+        if ($base) { $alt = Join-Path (Split-Path $base -Parent) 'Powershell Support\DataCore.Executive.Cmdlets.dll'; if (Test-Path $alt) { $dll = $alt } }
     }
+    if (-not (Test-Path $dll)) { throw 'DataCore-PowerShell-Cmdlets nicht gefunden. Das Tool muss auf einem SANsymphony-Server laufen.' }
+    Import-Module $dll -DisableNameChecking -WarningAction SilentlyContinue -ErrorAction Stop
+}
+
+function Enable-SsyRawRecording([int]$Seconds, [bool]$SkipPerformance, [string]$ToolVersion) {
+    $cmds = @(Get-Command -CommandType Cmdlet -Name 'Get-Dcs*', 'Connect-DcsServer', 'Disconnect-DcsServer' -ErrorAction SilentlyContinue)
+    if (-not $cmds.Count) { throw 'Aufzeichnung nicht möglich: keine DataCore-Cmdlets geladen.' }
+    $script:Raw = @{ Mode = 'Record'; Calls = @{}; Pos = @{}
+        Meta = [ordered]@{ Format = 1; ToolVersion = $ToolVersion; Computer = $env:COMPUTERNAME; CaptureTime = (Get-Date).ToString('o'); LocalServerId = ''
+            Seconds = $(if ($SkipPerformance) { 0 } else { $Seconds }); Commands = @($cmds | ForEach-Object { $_.Name }) } }
+    foreach ($c in $cmds) {
+        $script:RawCmds[$c.Name] = $c
+        $body = "try { `$r = @(& `$script:RawCmds['$($c.Name)'] @args) } catch { Add-SsyRawCall '$($c.Name)' `$args `$null `"`$(`$_.Exception.Message)`"; throw }; Add-SsyRawCall '$($c.Name)' `$args `$r ''; `$r"
+        Set-Item -Path "function:script:$($c.Name)" -Value ([scriptblock]::Create($body))
+    }
+}
+
+function Save-SsyRawData([string]$Path) {
+    if (-not $script:Raw -or $script:Raw.Mode -ne 'Record') { return }
+    $dir = Join-Path $env:TEMP ('SsyRaw_' + [guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    try {
+        $entries = @(foreach ($k in $script:Raw.Calls.Keys) { $script:Raw.Calls[$k] })
+        # Tiefe 10: Hülle (Objekt > Entries > Eintrag > Data) plus die tiefsten gelesenen DataCore-Werte, z. B.
+        # Port > PortADescriptor > Connections > Verbindung > ConnectionParams > DataDigestMode. Zu flach = offline still leere Werte.
+        [pscustomobject]@{ Meta = [pscustomobject]$script:Raw.Meta; Entries = $entries } | Export-Clixml -Path (Join-Path $dir 'rohdaten.clixml') -Depth 10 -Encoding UTF8
+        if (Test-Path $Path) { Remove-Item $Path -Force }
+        Compress-Archive -Path (Join-Path $dir 'rohdaten.clixml') -DestinationPath $Path -CompressionLevel Optimal
+    } finally { Remove-Item -Path $dir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+function Import-SsyRawData([string]$Path) {
+    if (-not (Test-Path $Path)) { throw "Rohdaten-Datei nicht gefunden: $Path" }
+    $dir = Join-Path $env:TEMP ('SsyRaw_' + [guid]::NewGuid().ToString('N'))
+    try {
+        Expand-Archive -Path $Path -DestinationPath $dir -Force
+        $file = Get-ChildItem -Path $dir -Filter 'rohdaten.clixml' -Recurse | Select-Object -First 1
+        if (-not $file) { throw 'Keine Rohdaten (rohdaten.clixml) in der Datei gefunden.' }
+        $data = Import-Clixml -Path $file.FullName
+    } finally { Remove-Item -Path $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    $calls = @{}
+    foreach ($e in @($data.Entries)) { if (-not $calls.ContainsKey($e.Key)) { $calls[$e.Key] = New-Object System.Collections.ArrayList }; [void]$calls[$e.Key].Add($e) }
+    $script:Raw = @{ Mode = 'Replay'; Meta = $data.Meta; Calls = $calls; Pos = @{} }
+    $script:RefTime = [datetime]::Parse("$($data.Meta.CaptureTime)", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime()
+    # Nur Cmdlets anlegen, die es bei der Aufzeichnung gab - alle anderen verhalten sich wie "gibt es in dieser Version nicht"
+    foreach ($n in @($data.Meta.Commands)) {
+        Set-Item -Path "function:script:$n" -Value ([scriptblock]::Create("Get-SsyRawReplay '$n' `$args"))
+    }
+}
+
+function Get-SsyRawReplay([string]$Name, $A) {
+    $k = Get-SsyRawKey $Name $A
+    $list = $script:Raw.Calls[$k]
+    if (-not $list -and $script:RawPhase -ne 'Check') { $k = $k -replace '^[^|]+', 'Check'; $list = $script:Raw.Calls[$k] }
+    if (-not $list) { throw "Offline-Analyse: Aufruf '$Name $((@($A) | ForEach-Object { "$_" }) -join ' ')' ist nicht in den Rohdaten enthalten (andere Tool-Version bei der Aufzeichnung?)" }
+    $i = [int]$script:Raw.Pos[$k]; $script:Raw.Pos[$k] = $i + 1
+    $e = $list[[math]::Min($i, $list.Count - 1)]
+    if (-not $e.Ok) { throw "$($e.Error)" }
+    @($e.Data) | Where-Object { $null -ne $_ }
+}
+#endregion
+
+function Initialize-Ssy {
+    Import-SsyCmdlets
     $script:Conn = Connect-DcsServer
-    $script:LocalServerId = "$((Get-ItemProperty 'HKLM:\SOFTWARE\DataCore\Executive' -ErrorAction SilentlyContinue).ServerID)"
+    if (Test-SsyOffline) { $script:LocalServerId = "$($script:Raw.Meta.LocalServerId)" }
+    else {
+        $script:LocalServerId = "$((Get-ItemProperty 'HKLM:\SOFTWARE\DataCore\Executive' -ErrorAction SilentlyContinue).ServerID)"
+        if ($script:Raw) { $script:Raw.Meta.LocalServerId = $script:LocalServerId }
+    }
     $script:Group = Get-DcsServerGroup | Where-Object { $_.OurGroup } | Select-Object -First 1
     $script:AllServers = @(Get-DcsServer)
     $script:OwnServers = @($script:AllServers | Where-Object { "$($_.GroupId)" -eq "$($script:Group.Id)" })
@@ -164,10 +249,10 @@ function Initialize-Ssy {
     $script:ReplUnknown = ($null -eq $script:Repl); if ($script:ReplUnknown) { $script:Repl = @() }
     $script:Monitors = Get-SsyData 'Monitore & Alarme' 'Monitore (Get-DcsMonitor)' { Get-DcsMonitor }   # $null = nicht lesbar
     $script:CoveredMonitors = @{}   # Monitore, die eine eigene Prüfung bereits übernommen hat (nicht doppelt melden)
-    $script:IsVm = [bool]($script:LocalServer.IsVirtualMachine) -or ("$((Get-CimInstance Win32_ComputerSystem).Model)" -match 'VMware|Virtual|KVM|HVM')
-    # lokale iSCSI-Karten (Frontend/Mirror) für Netzwerk- und Pfadprüfungen
+    $script:IsVm = [bool]($script:LocalServer.IsVirtualMachine) -or ((-not (Test-SsyOffline)) -and ("$((Get-CimInstance Win32_ComputerSystem).Model)" -match 'VMware|Virtual|KVM|HVM'))
+    # lokale iSCSI-Karten (Frontend/Mirror) für Netzwerk- und Pfadprüfungen - offline nicht verfügbar (Karten des Analyse-Rechners)
     $script:Nics = New-Object System.Collections.Generic.List[object]
-    foreach ($p in $script:Ports | Where-Object { "$($_.HostId)" -eq $script:LocalServerId -and $_.ServerPortProperties -and $_.ServerPortProperties.IScsiPortalsConfig }) {
+    foreach ($p in $script:Ports | Where-Object { -not (Test-SsyOffline) } | Where-Object { "$($_.HostId)" -eq $script:LocalServerId -and $_.ServerPortProperties -and $_.ServerPortProperties.IScsiPortalsConfig }) {
         $role = "$($p.ServerPortProperties.Role)"
         if ($role -notmatch 'Frontend|Mirror') { continue }
         foreach ($portal in $p.ServerPortProperties.IScsiPortalsConfig) {
@@ -214,7 +299,7 @@ function Test-SsyGroupAndServers {
         if ("$($g.LicenseType)" -match 'Trial') { Add-SsyCheck 'Lizenz & Software' 'Lizenztyp' $g.Caption 'Info' 'Testlizenz (Trial) aktiv' 'Vor Produktivbetrieb reguläre Lizenz einspielen' }
         $exp = $g.NextExpirationDate
         if ($exp -and ([datetime]$exp).Year -gt 2000) {
-            $days = [int]((([datetime]$exp) - (Get-Date)).TotalDays)
+            $days = [int]((([datetime]$exp) - (Get-SsyNow)).TotalDays)
             $st = if ($days -lt 0) { 'Kritisch' } elseif ($days -lt 30) { 'Warnung' } else { 'OK' }
             Add-SsyCheck 'Lizenz & Software' 'Lizenzablauf' $g.Caption $st "Nächster Ablauf: $(([datetime]$exp).ToString('dd.MM.yyyy')) ($days Tage)" $(if ($st -ne 'OK') { 'Lizenz rechtzeitig verlängern - abgelaufene Lizenz stoppt Server' })
         }
@@ -277,6 +362,7 @@ function Test-SsyGroupAndServers {
         if ($foreign.Count) { Add-SsyInventory 'Server anderer Gruppen (Partner)' ($foreign | ForEach-Object { [pscustomobject]@{ Server = $_.Caption; Status = "$($_.State)" } }) }
     }
     Invoke-SsyStep 'Betrieb' 'Zeitsynchronisation' {
+        if (Test-SsyOffline) { return }   # vergleicht mit der Uhr dieses Rechners - offline sinnlos
         foreach ($s in $script:OwnServers) {
             $t0 = [datetime]::UtcNow
             $st = Get-DcsServerTime -Server $s.Caption -ErrorAction Stop
@@ -293,7 +379,7 @@ function Test-SsyGroupAndServers {
         foreach ($s in $script:OwnServers) {
             $f = "$(Get-DcsBackUpFolder -Server $s.Caption -ErrorAction Stop)"
             if (-not $f) { Add-SsyCheck 'Betrieb' 'Konfigurationssicherung' $s.Caption 'Warnung' 'Kein Sicherungsordner für die DataCore-Konfiguration festgelegt' 'Sicherungsordner festlegen und Konfiguration regelmäßig sichern (Backup-DcsConfiguration)'; continue }
-            if ("$($s.Id)" -eq $script:LocalServerId) {
+            if ("$($s.Id)" -eq $script:LocalServerId -and -not (Test-SsyOffline)) {
                 $last = Get-ChildItem -Path $f -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
                 if (-not $last) { Add-SsyCheck 'Betrieb' 'Konfigurationssicherung' $s.Caption 'Warnung' "Ordner $f enthält keine Sicherung" 'Konfiguration sichern und regelmäßig wiederholen' }
                 else {
@@ -538,7 +624,7 @@ function Test-SsyProtection {
             $ts = $null
             foreach ($pn in 'TimeStamp', 'CreationTime', 'Created', 'CreationDate') { if ($s.PSObject.Properties[$pn] -and $s.$pn) { try { $ts = [datetime]$s.$pn } catch {}; if ($ts) { break } } }
             if (-not $ts) { $noTs += "$($s.Caption)"; continue }
-            if (((Get-Date) - $ts).TotalDays -gt 14) { $old += "$($s.Caption) ($([int]((Get-Date) - $ts).TotalDays) Tage)" }
+            if (((Get-SsyNow) - $ts).TotalDays -gt 14) { $old += "$($s.Caption) ($([int]((Get-SsyNow) - $ts).TotalDays) Tage)" }
         }
         if ($old) { Add-SsyCheck 'Replikation & Schutz' 'Alte Snapshots' $script:Group.Caption 'Warnung' "Älter als 14 Tage: $($old -join ', ')" 'Alte Snapshots belegen Platz und kosten Leistung - löschen oder Zweck prüfen' }
         if ($noTs) { Add-SsyCheck 'Tool' 'Snapshot-Alter' 'Replikation & Schutz' 'Info' "Für $($noTs.Count) Snapshot(s) kein Zeitstempel gefunden - Alter nicht prüfbar" 'Alter der Snapshots in der DataCore-Konsole prüfen' ("Eigenschaften des ersten Snapshots: " + (($snaps[0].PSObject.Properties.Name) -join ', ')) }
@@ -581,7 +667,7 @@ function Test-SsyMonitorsAlerts {
         Add-SsyCheck 'Monitore & Alarme' 'DataCore-Monitore' $script:Group.Caption 'OK' "$(@($mons | Where-Object { "$($_.State)" -eq 'Healthy' }).Count) gesund, $($bad.Count) auffällig$(if ($covered) { ", $covered weitere bei der zugehörigen Prüfung bewertet (z. B. Pool-Kapazität)" })"
     }
     Invoke-SsyStep 'Monitore & Alarme' 'Alarme' {
-        $since = (Get-Date).ToUniversalTime().AddHours(-$script:T.AlertHours)
+        $since = (Get-SsyNow).ToUniversalTime().AddHours(-$script:T.AlertHours)
         $alAll = @(Get-DcsAlert)
         $al = @($alAll | Where-Object { $_.TimeStamp -and ([datetime]$_.TimeStamp).ToUniversalTime() -gt $since })
         $err = @($al | Where-Object { "$($_.Level)" -eq 'Error' }); $warn = @($al | Where-Object { "$($_.Level)" -eq 'Warning' })
@@ -594,7 +680,7 @@ function Test-SsyMonitorsAlerts {
             $g = $script:Group; $why = @()
             if ($g.OutOfCompliance) { $why += 'Gruppe außerhalb der Lizenzbedingungen' }
             $exp = $g.NextExpirationDate
-            if ($exp -and ([datetime]$exp).Year -gt 2000 -and ([datetime]$exp) -lt (Get-Date)) { $why += "Lizenz abgelaufen am $(([datetime]$exp).ToString('dd.MM.yyyy'))" }
+            if ($exp -and ([datetime]$exp).Year -gt 2000 -and ([datetime]$exp) -lt (Get-SsyNow)) { $why += "Lizenz abgelaufen am $(([datetime]$exp).ToString('dd.MM.yyyy'))" }
             foreach ($s in $script:OwnServers) {
                 if ($s.OutOfCompliance) { $why += "$($s.Caption) außerhalb der Lizenzbedingungen" }
                 if ($s.LicenseExceeded) { $why += "$($s.Caption) Lizenzkapazität überschritten" }
@@ -955,9 +1041,12 @@ function Get-SsySnapshot {
 }
 
 function Measure-SsyPerformance([int]$Seconds = 30) {
-    $s1 = Get-SsySnapshot
-    for ($i = 1; $i -le $Seconds; $i++) { Start-Sleep -Seconds 1; if ($i % 5 -eq 0 -or $i -eq $Seconds) { Write-SsyProgress ([int](55 + 35 * $i / $Seconds)) "Messe Leistung … $i / $Seconds s" } }
-    $s2 = Get-SsySnapshot
+    $script:RawPhase = 'Snap1'; $s1 = Get-SsySnapshot
+    if (-not (Test-SsyOffline)) {   # offline liegen beide Schnappschüsse schon vor - das Intervall kommt aus deren Zeitstempeln
+        for ($i = 1; $i -le $Seconds; $i++) { Start-Sleep -Seconds 1; if ($i % 5 -eq 0 -or $i -eq $Seconds) { Write-SsyProgress ([int](55 + 35 * $i / $Seconds)) "Messe Leistung … $i / $Seconds s" } }
+    }
+    $script:RawPhase = 'Snap2'; $s2 = Get-SsySnapshot
+    $script:RawPhase = 'Check'
     $first = @{}; foreach ($x in $s1) { $first["$($x.Kind)|$($x.Id)"] = $x }
     foreach ($b in $s2) {
         $a = $first["$($b.Kind)|$($b.Id)"]; if (-not $a) { continue }
@@ -1171,21 +1260,33 @@ $($rows -join "`n")
 "@
 }
 
-function Invoke-SsyDiagnosis([int]$Seconds = 30, [switch]$SkipPerformance, [switch]$DeepAnalysis, [string]$ToolVersion = '', $Compare = $null) {
+function Invoke-SsyDiagnosis([int]$Seconds = 30, [switch]$SkipPerformance, [switch]$DeepAnalysis, [string]$ToolVersion = '', $Compare = $null, [string]$ExportRaw, [string]$ImportRaw) {
     $script:Checks = New-Object System.Collections.Generic.List[object]
     $script:Inventory = New-Object System.Text.StringBuilder
     $script:PerfNarrative = ''
     $script:PerfFailures = New-Object System.Collections.Generic.List[string]
     $script:ReplUnknown = $false
+    $script:Raw = $null; $script:RawPhase = 'Check'; $script:RefTime = $null
     try {
+        if ($ImportRaw) {
+            Write-SsyProgress 2 'Lade Rohdaten für die Offline-Analyse …'; Import-SsyRawData $ImportRaw
+            $m0 = $script:Raw.Meta; $SkipPerformance = ([int]$m0.Seconds -eq 0); $Seconds = [math]::Max(10, [int]$m0.Seconds); $DeepAnalysis = $false
+        } elseif ($ExportRaw) {
+            Write-SsyProgress 1 'Lade DataCore-Cmdlets und starte Aufzeichnung …'; Import-SsyCmdlets; Enable-SsyRawRecording -Seconds $Seconds -SkipPerformance:$SkipPerformance -ToolVersion $ToolVersion
+        }
         Write-SsyProgress 2 'Verbinde mit DataCore und lese Konfiguration …'; Initialize-Ssy; Test-SsySchema
+        if (Test-SsyOffline) {
+            Add-SsyCheck 'Tool' 'Offline-Analyse' "$($script:Raw.Meta.Computer)" 'Info' "Auswertung aufgezeichneter Rohdaten von $($script:Raw.Meta.Computer) vom $($script:RefTime.ToString('dd.MM.yyyy HH:mm')) (aufgezeichnet mit Tool $($script:Raw.Meta.ToolVersion)) - Windows-, Netzwerk-, Spiegelstrecken- und Zeitprüfungen entfallen, sie brauchen den Server selbst" 'Für diese Prüfungen das Tool direkt auf dem Server ausführen'
+        }
         Write-SsyProgress 8 'Prüfe Gruppe, Lizenz, Server, Zeit, Sicherung, Alarmierung …'; Test-SsyGroupAndServers
         Write-SsyProgress 16 'Prüfe Pools und Disks …'; Test-SsyPoolsDisks
         Write-SsyProgress 22 'Prüfe virtuelle Disks und Spiegel …'; Test-SsyVirtualDisks
         Write-SsyProgress 28 'Prüfe Host-Pfade …'; Test-SsyHostPaths
         Write-SsyProgress 33 'Prüfe Replikation, Snapshots, Monitore und Alarme …'; Test-SsyProtection; Test-SsyMonitorsAlerts
-        Write-SsyProgress 40 'Prüfe Windows (Dienste, Energie, CPU, Ereignisse, Sicherheit) …'; Test-SsyHostOs
-        Write-SsyProgress 46 'Prüfe Netzwerk und Spiegelstrecke (Ping-/MTU-Tests) …'; Test-SsyNetwork
+        if (-not (Test-SsyOffline)) {
+            Write-SsyProgress 40 'Prüfe Windows (Dienste, Energie, CPU, Ereignisse, Sicherheit) …'; Test-SsyHostOs
+            Write-SsyProgress 46 'Prüfe Netzwerk und Spiegelstrecke (Ping-/MTU-Tests) …'; Test-SsyNetwork
+        }
         if ($DeepAnalysis) { Write-SsyProgress 52 'Tiefenanalyse: Paketmitschnitt iSCSI (20 s) …'; Invoke-SsyDeepAnalysis -Seconds 20 }
         $m = @()
         if (-not $SkipPerformance) { Write-SsyProgress 55 "Messe Leistung ($Seconds s) …"; $m = @(Measure-SsyPerformance -Seconds $Seconds); Write-SsyProgress 92 'Bewerte Leistung …'; Test-SsyPerformance $m }
@@ -1194,12 +1295,19 @@ function Invoke-SsyDiagnosis([int]$Seconds = 30, [switch]$SkipPerformance, [swit
             Add-SsyCheck 'Tool' 'Leistungszähler' $script:Group.Caption 'Info' "Für $($script:PerfFailures.Count) Objekt(e) waren keine Leistungszähler lesbar - Kapazitäts-, Resync-, Replikations- und Leistungswerte fehlen dort" 'Dienst DataCore Executive prüfen; ggf. Messung wiederholen' ("Objekt-IDs (max. 20):`r`n" + (($script:PerfFailures | Select-Object -First 20) -join "`r`n"))
         }
         $checks =@($script:Checks.ToArray() | Sort-Object @{ e = 'Rank'; Descending = $true }, Category, Check, Object)
+        $off = Test-SsyOffline
         $res = [pscustomobject]@{
-            Time = (Get-Date).ToString('dd.MM.yyyy HH:mm'); Server = $env:COMPUTERNAME; Group = $script:Group.Caption; Seconds = $(if ($SkipPerformance) { 0 } else { $Seconds }); ToolVersion = $ToolVersion
+            Time = $(if ($off) { "$($script:RefTime.ToString('dd.MM.yyyy HH:mm')) (offline ausgewertet)" } else { (Get-Date).ToString('dd.MM.yyyy HH:mm') })
+            Server = $(if ($off) { "$($script:Raw.Meta.Computer)" } else { $env:COMPUTERNAME }); Group = $script:Group.Caption; Seconds = $(if ($SkipPerformance) { 0 } else { $Seconds }); ToolVersion = $ToolVersion
             Checks = $checks; Measurements = $m; MeasurementText = $(if ($m.Count) { Format-SsyMeasurement $m } else { 'Keine Leistungsmessung.' }); InventoryText = $script:Inventory.ToString()
             Assessment = (Get-SsyAssessment); Comparison = $null
         }
         if ($Compare) { try { $res.Comparison = Compare-SsyResult $Compare $res } catch { $res.Comparison = "Vergleich nicht möglich: $($_.Exception.Message)" } }
+        if ($ExportRaw -and -not $ImportRaw) {
+            Write-SsyProgress 96 'Speichere Rohdaten …'
+            try { Save-SsyRawData $ExportRaw; Write-SsyLog "Rohdaten gespeichert: $ExportRaw" }
+            catch { Write-SsyLog "Rohdaten konnten nicht gespeichert werden: $($_.Exception.Message)"; if ($sync) { $sync.RawError = "$($_.Exception.Message)" } else { Write-Warning "Rohdaten konnten nicht gespeichert werden: $($_.Exception.Message)" } }
+        }
         if ($sync) { $sync.Result = $res }
         Write-SsyProgress 100 "Fertig: $($checks.Count) Prüfergebnisse."
         $res
@@ -1320,13 +1428,18 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
     $lblSec = & $mk System.Windows.Forms.Label 'Messdauer:' 70; $lblSec.TextAlign = 'MiddleRight'; $lblSec.Height = 28
     $cmbSec = & $mk System.Windows.Forms.ComboBox '' 70; $cmbSec.DropDownStyle = 'DropDownList'; [void]$cmbSec.Items.AddRange(@('15 s', '30 s', '60 s', '120 s', '300 s')); $cmbSec.SelectedIndex = 1
     $chkPerf = & $mk System.Windows.Forms.CheckBox 'Leistung messen' 120; $chkPerf.Checked = $true; $chkPerf.Height = 28
-    $chkDeep = & $mk System.Windows.Forms.CheckBox 'Tiefenanalyse (Paketmitschnitt 20 s)' 230; $chkDeep.Height = 28
+    $chkDeep = & $mk System.Windows.Forms.CheckBox 'Tiefenanalyse (20 s)' 145; $chkDeep.Height = 28
+    $chkRaw = & $mk System.Windows.Forms.CheckBox 'Rohdaten speichern' 135; $chkRaw.Height = 28
+    $btnOff = & $mk System.Windows.Forms.Button 'Offline-Analyse …' 120; $btnOff.Height = 28
     $btnSave = & $mk System.Windows.Forms.Button 'Bericht speichern …' 130; $btnSave.Height = 28; $btnSave.Enabled = $false
     $btnCmp = & $mk System.Windows.Forms.Button 'Mit früherem vergleichen …' 170; $btnCmp.Height = 28; $btnCmp.Enabled = $false
-    $top.Controls.AddRange(@($btnRun, $btnStop, $lblSec, $cmbSec, $chkPerf, $chkDeep, $btnSave, $btnCmp))
+    $top.Controls.AddRange(@($btnRun, $btnStop, $lblSec, $cmbSec, $chkPerf, $chkDeep, $chkRaw, $btnSave, $btnCmp, $btnOff))
+    $script:LastRaw = $null; $script:PendingRaw = $null
     $tip = New-Object System.Windows.Forms.ToolTip
     $tip.SetToolTip($chkDeep, 'Schneidet 20 s lang iSCSI-Verbindungsaufbauten mit (pktmon) und erkennt Initiatoren, die sich mit falscher Quell-IP anmelden. Läuft nur, wenn kein anderer Mitschnitt aktiv ist.')
-    $tip.SetToolTip($btnCmp, 'Lädt einen früher gespeicherten JSON-Bericht und zeigt, was neu, behoben oder schlechter ist.')
+    $tip.SetToolTip($chkRaw, 'Zeichnet alle Antworten der DataCore-Cmdlets dieses Laufs auf. Nach dem Lauf unter »Bericht speichern« als ZIP sichern und später mit »Offline-Analyse …« erneut auswerten. Enthält die komplette Konfiguration - wie Kundendaten behandeln.')
+    $tip.SetToolTip($btnOff, 'Wertet gespeicherte Rohdaten aus - ohne SANsymphony, auch mit neuerer Tool-Version. Windows-, Netzwerk- und Spiegelstrecken-Prüfungen entfallen dabei.')
+    $tip.SetToolTip($btnCmp,'Lädt einen früher gespeicherten JSON-Bericht und zeigt, was neu, behoben oder schlechter ist.')
 
     $statusBar = New-Object System.Windows.Forms.Panel; $statusBar.Dock = 'Top'; $statusBar.Height = 26; $statusBar.Padding = '8,2,8,2'
     $prog = New-Object System.Windows.Forms.ProgressBar; $prog.Dock = 'Left'; $prog.Width = 300
@@ -1438,42 +1551,56 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
                 try { if ($state -ne 'Stopped') { [void]$script:Job.PS.EndInvoke($script:Job.Handle) } } catch {}
                 foreach ($e in $script:Job.PS.Streams.Error) { $txtLog.AppendText("Fehler: $e`r`n") }
                 try { $script:Job.PS.Dispose(); $script:Job.RS.Close() } catch {}
-                $btnRun.Enabled = $true; $btnStop.Enabled = $false; $cmbSec.Enabled = $true; $chkPerf.Enabled = $true; $chkDeep.Enabled = $true
+                $btnRun.Enabled = $true; $btnStop.Enabled = $false; $cmbSec.Enabled = $true; $chkPerf.Enabled = $true; $chkDeep.Enabled = $true; $chkRaw.Enabled = $true; $btnOff.Enabled = $true
+                if ($script:PendingRaw -and (Test-Path $script:PendingRaw)) { $script:LastRaw = $script:PendingRaw } elseif ($s.RawError) { $txtLog.AppendText("Rohdaten nicht gespeichert: $($s.RawError)`r`n") }
+                $script:PendingRaw = $null
                 if ($state -eq 'Stopped') { $lblGrade.Text = 'Abgebrochen'; $lblGrade.BackColor = [System.Drawing.Color]::DimGray; $lblGrade.ForeColor = [System.Drawing.Color]::White; $lblStatus.Text = 'Abgebrochen.'; $txtSummary.Text = 'Diagnose wurde abgebrochen. Mit »Diagnose starten« neu beginnen.'; return }
                 if ($s.Error -or -not $s.Result) {
                     $lblGrade.Text = 'Fehler'; $lblGrade.BackColor = [System.Drawing.Color]::DimGray; $lblGrade.ForeColor = [System.Drawing.Color]::White
-                    $txtSummary.Text = "Die Diagnose konnte nicht abgeschlossen werden:`r`n$($s.Error)`r`n`r`nTool als Administrator auf einem SANsymphony-Server starten; Dienst DataCore Executive muss laufen."
+                    $txtSummary.Text = "Die Diagnose konnte nicht abgeschlossen werden:`r`n$($s.Error)`r`n`r`n$(if ($script:Job.Offline) { 'Rohdaten-Datei prüfen (mit »Rohdaten speichern« bzw. -ExportRaw erzeugt?).' } else { 'Tool als Administrator auf einem SANsymphony-Server starten; Dienst DataCore Executive muss laufen.' })"
                     $lblStatus.Text = 'Fehler - siehe Protokoll'; return
                 }
                 $script:GuiResult = $s.Result; & $showResult
             }
         })
 
+    $quote = { param($p) "'" + ("$p" -replace "'", "''") + "'" }
+    $startJob = {
+        param([string]$ArgText, [bool]$Offline)
+        $btnRun.Enabled = $false; $btnStop.Enabled = $true; $cmbSec.Enabled = $false; $chkPerf.Enabled = $false; $chkDeep.Enabled = $false; $chkRaw.Enabled = $false; $btnOff.Enabled = $false; $btnSave.Enabled = $false; $btnCmp.Enabled = $false
+        $grid.Rows.Clear(); $txtLog.Clear(); $txtMeas.Clear(); $txtInv.Clear(); $tiles.Controls.Clear(); $script:LogIndex = 0; $script:GuiResult = $null
+        $txtDetail.Text = ''; $lblGrade.Text = 'Läuft …'; $lblGrade.BackColor = [System.Drawing.Color]::Gainsboro; $lblGrade.ForeColor = [System.Drawing.Color]::Black
+        $txtSummary.Text = $(if ($Offline) { 'Offline-Analyse läuft (aufgezeichnete Rohdaten).' } else { 'Diagnose läuft. Die Oberfläche bleibt währenddessen bedienbar.' })
+        $sync = [hashtable]::Synchronized(@{ Progress = 0; Status = 'Starte …'; Done = $false; Result = $null; Error = $null; RawError = $null; Log = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList)) })
+        $rs = [runspacefactory]::CreateRunspace(); $rs.ApartmentState = 'MTA'; $rs.Open(); $rs.SessionStateProxy.SetVariable('sync', $sync)
+        $ps = [powershell]::Create(); $ps.Runspace = $rs
+        [void]$ps.AddScript($CoreScript + "`nInvoke-SsyDiagnosis -ToolVersion '$ToolVersion' $ArgText | Out-Null")
+        $script:Job = @{ PS = $ps; RS = $rs; Sync = $sync; Handle = $ps.BeginInvoke(); Offline = $Offline }
+        $timer.Start()
+    }
     $btnRun.Add_Click({
-            $btnRun.Enabled = $false; $btnStop.Enabled = $true; $cmbSec.Enabled = $false; $chkPerf.Enabled = $false; $chkDeep.Enabled = $false; $btnSave.Enabled = $false; $btnCmp.Enabled = $false
-            $grid.Rows.Clear(); $txtLog.Clear(); $txtMeas.Clear(); $txtInv.Clear(); $tiles.Controls.Clear(); $script:LogIndex = 0; $script:GuiResult = $null
-            $txtDetail.Text = ''; $lblGrade.Text = 'Läuft …'; $lblGrade.BackColor = [System.Drawing.Color]::Gainsboro; $lblGrade.ForeColor = [System.Drawing.Color]::Black
-            $txtSummary.Text = 'Diagnose läuft. Die Oberfläche bleibt währenddessen bedienbar.'
             $sec = [int](($cmbSec.SelectedItem -replace '\D', ''))
-            $sync = [hashtable]::Synchronized(@{ Progress = 0; Status = 'Starte …'; Done = $false; Result = $null; Error = $null; Log = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList)) })
-            $rs = [runspacefactory]::CreateRunspace(); $rs.ApartmentState = 'MTA'; $rs.Open(); $rs.SessionStateProxy.SetVariable('sync', $sync)
-            $ps = [powershell]::Create(); $ps.Runspace = $rs
-            $args2 = "-Seconds $sec -ToolVersion '$ToolVersion'" + $(if (-not $chkPerf.Checked) { ' -SkipPerformance' }) + $(if ($chkDeep.Checked) { ' -DeepAnalysis' })
-            [void]$ps.AddScript($CoreScript + "`nInvoke-SsyDiagnosis $args2 | Out-Null")
-            $script:Job = @{ PS = $ps; RS = $rs; Sync = $sync; Handle = $ps.BeginInvoke() }
-            $timer.Start()
+            $a = "-Seconds $sec" + $(if (-not $chkPerf.Checked) { ' -SkipPerformance' }) + $(if ($chkDeep.Checked) { ' -DeepAnalysis' })
+            $script:PendingRaw = $null
+            if ($chkRaw.Checked) { $script:PendingRaw = Join-Path $env:TEMP "SsyRohdaten_$($env:COMPUTERNAME)_$(Get-Date -Format yyyyMMdd_HHmm).zip"; $a += " -ExportRaw $(& $quote $script:PendingRaw)" }
+            & $startJob $a $false
+        })
+    $btnOff.Add_Click({
+            $dlg = New-Object System.Windows.Forms.OpenFileDialog; $dlg.Filter = 'Rohdaten (*.zip)|*.zip'; $dlg.Title = 'Aufgezeichnete Rohdaten für die Offline-Analyse wählen'
+            if ($dlg.ShowDialog() -eq 'OK') { $script:PendingRaw = $null; & $startJob "-ImportRaw $(& $quote $dlg.FileName)" $true }
         })
     $btnStop.Add_Click({ if ($script:Job) { $btnStop.Enabled = $false; $lblStatus.Text = 'Breche ab …'; [void]$script:Job.PS.BeginStop($null, $null) } })
 
     $btnSave.Add_Click({
             if (-not $script:GuiResult) { return }
             $dlg = New-Object System.Windows.Forms.SaveFileDialog
-            $dlg.Filter = 'HTML-Bericht (*.html)|*.html|JSON für späteren Vergleich (*.json)|*.json|CSV-Befunde (*.csv)|*.csv'
-            $dlg.FileName = "SsyDiagnose_$($env:COMPUTERNAME)_$(Get-Date -Format yyyyMMdd_HHmm)"
+            $dlg.Filter = 'HTML-Bericht (*.html)|*.html|JSON für späteren Vergleich (*.json)|*.json|CSV-Befunde (*.csv)|*.csv' + $(if ($script:LastRaw -and (Test-Path $script:LastRaw)) { '|Rohdaten für Offline-Analyse (*.zip)|*.zip' })
+            $dlg.FileName = "SsyDiagnose_$($script:GuiResult.Server)_$(Get-Date -Format yyyyMMdd_HHmm)"
             if ($dlg.ShowDialog() -eq 'OK') {
                 $utf8 = New-Object Text.UTF8Encoding $true
                 switch ($dlg.FilterIndex) {
                     2 { [IO.File]::WriteAllText($dlg.FileName, (ConvertTo-SsyJson $script:GuiResult), $utf8) }
+                    4 { Copy-Item -Path $script:LastRaw -Destination $dlg.FileName -Force }
                     3 { $script:GuiResult.Checks | Select-Object Status, Category, Check, Object, Result, Recommendation, Details | Export-Csv -Path $dlg.FileName -NoTypeInformation -Delimiter ';' -Encoding UTF8 }
                     default { [IO.File]::WriteAllText($dlg.FileName, (ConvertTo-SsyHtml $script:GuiResult), $utf8) }
                 }
@@ -1538,13 +1665,15 @@ if ($Demo -or $CaptureDir) {
     Show-SsyGui -Result $demoResult -CaptureDir $CaptureDir; return
 }
 
+if ($ImportRaw) { $NoGui = $true }   # Offline-Analyse in der Konsole (in der Oberfläche: Schaltfläche »Offline-Analyse …«)
 if ($NoGui) {
     # Exit-Codes: 0 = Grün, 1 = Gelb, 2 = Rot, 3 = Diagnose nicht möglich (keine Adminrechte, keine DataCore-Cmdlets, Fehler)
-    if (-not $isAdmin) { Write-Host 'FEHLER: Das Tool benötigt Administratorrechte (PowerShell als Administrator starten).' -ForegroundColor Red; exit 3 }
+    # Offline-Analyse braucht weder SANsymphony noch Administratorrechte
+    if (-not $isAdmin -and -not $ImportRaw) { Write-Host 'FEHLER: Das Tool benötigt Administratorrechte (PowerShell als Administrator starten).' -ForegroundColor Red; exit 3 }
     . ([scriptblock]::Create($CoreScript))
     $old = $null
     if ($CompareWith) { try { $old = Get-Content $CompareWith -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json } catch { Write-Host "Vergleichsdatei nicht lesbar: $($_.Exception.Message)" -ForegroundColor Yellow } }
-    try { $r = Invoke-SsyDiagnosis -Seconds $Seconds -SkipPerformance:$SkipPerformance -DeepAnalysis:$DeepAnalysis -ToolVersion $ToolVersion -Compare $old }
+    try { $r = Invoke-SsyDiagnosis -Seconds $Seconds -SkipPerformance:$SkipPerformance -DeepAnalysis:$DeepAnalysis -ToolVersion $ToolVersion -Compare $old -ExportRaw $ExportRaw -ImportRaw $ImportRaw; if ($ExportRaw -and (Test-Path $ExportRaw)) { "Rohdaten gespeichert: $ExportRaw" } }
     catch { Write-Host "FEHLER: Diagnose nicht möglich: $($_.Exception.Message)" -ForegroundColor Red; exit 3 }
     ''; $r.Assessment.Summary; ''
     ($r.Assessment.Categories | Format-Table Category, Worst, Critical, Warnings, Infos, Ok -AutoSize | Out-String).TrimEnd(); ''

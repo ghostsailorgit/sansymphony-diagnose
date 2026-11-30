@@ -150,10 +150,37 @@ function Get-SsyNow { if ($script:RefTime) { $script:RefTime } else { Get-Date }
 function Test-SsyOffline { $script:Raw -and $script:Raw.Mode -eq 'Replay' }
 function Get-SsyRawKey([string]$Name, $A) { ("$script:RawPhase|$Name " + ((@($A) | ForEach-Object { "$_" }) -join ' ')).Trim() }
 
+# Wandelt DataCore-Objekte in neutrale Daten um, BEVOR sie gespeichert werden. Grund (Feldtest): Export-Clixml legt Aufzählungswerte
+# (State, CacheState, PoolStatus, Port-Rolle …) als Zahl ab - offline wurde aus "Online" eine 2 und jede Prüfung schlug an.
+# Enums werden zu ihrem Text; andere Objekte zu Eigenschaftslisten, die ihre Textdarstellung in __Text mitführen (z. B. IP-Adressen).
+function ConvertTo-SsyRawValue($o, [int]$d = 0) {
+    if ($null -eq $o) { return $null }
+    if ($o -is [string] -or $o -is [datetime] -or $o -is [bool] -or $o -is [guid] -or $o -is [timespan] -or $o -is [decimal]) { return $o }
+    if ($o -is [enum]) { return "$o" }
+    if ($o.GetType().IsPrimitive) { return $o }
+    if ($d -ge 8) { return "$o" }
+    if ($o -is [System.Collections.IDictionary]) { $h = [ordered]@{}; foreach ($k in $o.Keys) { $h["$k"] = ConvertTo-SsyRawValue $o[$k] ($d + 1) }; return [pscustomobject]$h }
+    if ($o -is [System.Collections.IEnumerable]) { return , @(foreach ($x in $o) { ConvertTo-SsyRawValue $x ($d + 1) }) }
+    $h = [ordered]@{ __Text = "$o" }
+    foreach ($p in $o.PSObject.Properties) {
+        if ($p.MemberType -notmatch 'Property') { continue }
+        try { $h[$p.Name] = ConvertTo-SsyRawValue $p.Value ($d + 1) } catch {}
+    }
+    [pscustomobject]$h
+}
+# Offline: Textdarstellung der umgewandelten Objekte wiederherstellen, damit "$($obj)" wie beim echten Objekt aussieht
+function Restore-SsyRawText($o, [int]$d = 0) {
+    if ($null -eq $o -or $o -is [string] -or $o -is [ValueType] -or $d -gt 10) { return }
+    if ($o -is [System.Collections.IEnumerable] -and -not ($o -is [System.Management.Automation.PSCustomObject])) { foreach ($x in $o) { Restore-SsyRawText $x ($d + 1) }; return }
+    if ($o.PSObject.Properties['__Text']) { Add-Member -InputObject $o -MemberType ScriptMethod -Name ToString -Value { "$($this.__Text)" } -Force }
+    foreach ($p in $o.PSObject.Properties) { if ($p.Name -ne '__Text') { Restore-SsyRawText $p.Value ($d + 1) } }
+}
+
 function Add-SsyRawCall([string]$Name, $A, $Data, [string]$ErrorText) {
     $k = Get-SsyRawKey $Name $A
     if (-not $script:Raw.Calls.ContainsKey($k)) { $script:Raw.Calls[$k] = New-Object System.Collections.ArrayList }
-    [void]$script:Raw.Calls[$k].Add([pscustomobject]@{ Key = $k; Ok = (-not $ErrorText); Error = $ErrorText; Data = @($Data) })
+    $plain = @(foreach ($x in @($Data)) { ConvertTo-SsyRawValue $x })
+    [void]$script:Raw.Calls[$k].Add([pscustomobject]@{ Key = $k; Ok = (-not $ErrorText); Error = $ErrorText; Data = $plain })
 }
 
 function Import-SsyCmdlets {
@@ -172,7 +199,7 @@ function Enable-SsyRawRecording([int]$Seconds, [bool]$SkipPerformance, [string]$
     $cmds = @(Get-Command -CommandType Cmdlet -Name 'Get-Dcs*', 'Connect-DcsServer', 'Disconnect-DcsServer' -ErrorAction SilentlyContinue)
     if (-not $cmds.Count) { throw 'Aufzeichnung nicht möglich: keine DataCore-Cmdlets geladen.' }
     $script:Raw = @{ Mode = 'Record'; Calls = @{}; Pos = @{}
-        Meta = [ordered]@{ Format = 1; ToolVersion = $ToolVersion; Computer = $env:COMPUTERNAME; CaptureTime = (Get-Date).ToString('o'); LocalServerId = ''
+        Meta = [ordered]@{ Format = 2; ToolVersion = $ToolVersion; Computer = $env:COMPUTERNAME; CaptureTime = (Get-Date).ToString('o'); LocalServerId = ''
             Seconds = $(if ($SkipPerformance) { 0 } else { $Seconds }); Commands = @($cmds | ForEach-Object { $_.Name }) } }
     foreach ($c in $cmds) {
         $script:RawCmds[$c.Name] = $c
@@ -186,9 +213,9 @@ function Save-SsyRawData([string]$Path) {
     $dir = Join-Path $env:TEMP ('SsyRaw_' + [guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Path $dir -Force | Out-Null
     try {
         $entries = @(foreach ($k in $script:Raw.Calls.Keys) { $script:Raw.Calls[$k] })
-        # Tiefe 10: Hülle (Objekt > Entries > Eintrag > Data) plus die tiefsten gelesenen DataCore-Werte, z. B.
+        # Tiefe 14: Hülle (Objekt > Entries > Eintrag > Data) plus bis zu 8 Ebenen umgewandelter DataCore-Werte, z. B.
         # Port > PortADescriptor > Connections > Verbindung > ConnectionParams > DataDigestMode. Zu flach = offline still leere Werte.
-        [pscustomobject]@{ Meta = [pscustomobject]$script:Raw.Meta; Entries = $entries } | Export-Clixml -Path (Join-Path $dir 'rohdaten.clixml') -Depth 10 -Encoding UTF8
+        [pscustomobject]@{ Meta = [pscustomobject]$script:Raw.Meta; Entries = $entries } | Export-Clixml -Path (Join-Path $dir 'rohdaten.clixml') -Depth 14 -Encoding UTF8
         if (Test-Path $Path) { Remove-Item $Path -Force }
         Compress-Archive -Path (Join-Path $dir 'rohdaten.clixml') -DestinationPath $Path -CompressionLevel Optimal
     } finally { Remove-Item -Path $dir -Recurse -Force -ErrorAction SilentlyContinue }
@@ -203,8 +230,12 @@ function Import-SsyRawData([string]$Path) {
         if (-not $file) { throw 'Keine Rohdaten (rohdaten.clixml) in der Datei gefunden.' }
         $data = Import-Clixml -Path $file.FullName
     } finally { Remove-Item -Path $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    if ([int]$data.Meta.Format -lt 2) { throw "Diese Rohdaten stammen aus einer Vorabversion des Tools ($($data.Meta.ToolVersion)) und speichern Statuswerte als Zahlen - die Auswertung wäre falsch. Bitte mit der aktuellen Version neu aufzeichnen." }
     $calls = @{}
-    foreach ($e in @($data.Entries)) { if (-not $calls.ContainsKey($e.Key)) { $calls[$e.Key] = New-Object System.Collections.ArrayList }; [void]$calls[$e.Key].Add($e) }
+    foreach ($e in @($data.Entries)) {
+        Restore-SsyRawText $e.Data
+        if (-not $calls.ContainsKey($e.Key)) { $calls[$e.Key] = New-Object System.Collections.ArrayList }; [void]$calls[$e.Key].Add($e)
+    }
     $script:Raw = @{ Mode = 'Replay'; Meta = $data.Meta; Calls = $calls; Pos = @{} }
     $script:RefTime = [datetime]::Parse("$($data.Meta.CaptureTime)", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime()
     # Nur Cmdlets anlegen, die es bei der Aufzeichnung gab - alle anderen verhalten sich wie "gibt es in dieser Version nicht"

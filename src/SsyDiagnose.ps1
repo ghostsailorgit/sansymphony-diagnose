@@ -32,6 +32,7 @@ param(
     [string]$ExportRaw,
     [string]$ImportRaw,
     [string]$ConfigPath,
+    [string[]]$MergeReports,
     [switch]$BuildFormOnly
 )
 
@@ -49,7 +50,7 @@ $script:T = @{
     QueueWarn = 8; CacheHitWarnPct = 80; MemWarnPct = 10; MemCritPct = 5
     PollerWarn = 80; PollerCrit = 95; PendingMirrorWarn = 32; AsymmetryFactor = 3
     PingWarnMs = 2; RttWarnMs = 1; RttCritMs = 5; PoolFreeWarnPct = 20; PoolFreeCritPct = 10; CpuWarnPct = 85
-    TimeSkewWarnSec = 5; TimeSkewCritSec = 300; ReplLagWarnSec = 900; ReplBufferWarnPct = 30; SampleSec = 5; TopN = 5
+    TimeSkewWarnSec = 5; TimeSkewCritSec = 300; ReplLagWarnSec = 900; ReplBufferWarnPct = 30; SampleSec = 5; TopN = 5; MinPsp = 0
     BackupWarnDays = 7; AlertHours = 24; UptimeInfoDays = 180; SysFreeWarnPct = 10
 }
 $script:TDefault = $script:T.Clone()   # je Lauf wieder auf Standard, bevor eine Konfigurationsdatei angewendet wird
@@ -409,6 +410,12 @@ function Test-SsyGroupAndServers {
         $vers = @($script:OwnServers | ForEach-Object { "$($_.ProductVersion) (Build $($_.ProductBuild))" } | Sort-Object -Unique)
         if ($vers.Count -gt 1) { Add-SsyCheck 'Lizenz & Software' 'Gleicher Versionsstand' $g.Caption 'Warnung' "Unterschiedliche Versionen: $($vers -join '; ')" 'Alle Server auf denselben PSP-Stand bringen' }
         else { Add-SsyCheck 'Lizenz & Software' 'Gleicher Versionsstand' $g.Caption 'OK' "Alle Server auf $($vers -join '')" }
+        # Mindest-PSP nur, wenn in der Konfiguration gesetzt (MinPsp) - Supportstände ändern sich, daher keine fest eingebaute Liste
+        if ($script:T.MinPsp -gt 0) {
+            foreach ($s in $script:OwnServers) {
+                if ("$($s.ProductVersion)" -match 'PSP\s*(\d+)' -and [int]$Matches[1] -lt $script:T.MinPsp) { Add-SsyCheck 'Lizenz & Software' 'Mindest-PSP' $s.Caption 'Warnung' "$($s.ProductVersion) liegt unter dem vorgegebenen Mindeststand PSP $([int]$script:T.MinPsp)" 'Update auf einen aktuellen, unterstützten PSP planen (Release Notes und Kompatibilitätsliste von DataCore beachten)' }
+            }
+        }
         if ($script:OwnServers.Count -lt 2) { Add-SsyCheck 'Verfügbarkeit' 'Anzahl Server' $g.Caption 'Info' "Gruppe hat $($script:OwnServers.Count) Server - keine synchrone Spiegelung möglich" '' }
         else { Add-SsyCheck 'Verfügbarkeit' 'Anzahl Server' $g.Caption 'OK' "$($script:OwnServers.Count) Server in der Gruppe" }
         if ($script:OwnServers.Count -eq 2) {
@@ -610,6 +617,41 @@ function Test-SsyVirtualDisks {
             elseif ($rec) { Add-SsyCheck 'vDisks & Spiegel' 'Spiegelzustand' $name 'Warnung' "Recovery: $($rec -join ', ')" 'Recovery läuft oder steht aus' }
         }
         if ($mir.Count -and -not @($script:Checks.ToArray() | Where-Object { $_.Check -eq 'Spiegelzustand' }).Count) { Add-SsyCheck 'vDisks & Spiegel' 'Spiegelzustand' $script:Group.Caption 'OK' "$($mir.Count) Spiegelbeziehung(en) synchron" }
+    }
+}
+
+# Spiegelpfade und Server-Ports - unabhängig vom Transport (FC, iSCSI) und auch offline prüfbar, da nur DataCore-Daten.
+# Port-Verbindungen zwischen zwei Servern der Gruppe heißen "<Port> on <Server A> to <Port> on <Server B>" (Feldtest FC).
+function Test-SsyFabric {
+    Invoke-SsyStep 'Spiegelstrecke' 'Spiegelpfade' {
+        if ($script:OwnServers.Count -lt 2) { return }
+        $pairs = @{}
+        foreach ($pc in $script:PortConns) {
+            $sides = "$($pc.Caption)" -split ' to '
+            if ($sides.Count -ne 2) { continue }
+            $a = Get-SsyServerFromCaption $sides[0]; $b = Get-SsyServerFromCaption $sides[1]
+            if (-not $a -or -not $b -or $a -eq $b -or $script:OwnNames -notcontains $a -or $script:OwnNames -notcontains $b) { continue }
+            $k = (@($a, $b) | Sort-Object) -join ' <-> '
+            if (-not $pairs[$k]) { $pairs[$k] = @() }
+            $pairs[$k] += [pscustomobject]@{ Caption = "$($pc.Caption)"; Connected = [bool]$pc.Connected }
+        }
+        $mirrored = @($script:VDisks | Where-Object { "$($_.Type)" -match 'Mirror' }).Count
+        foreach ($srvPair in @(for ($i = 0; $i -lt $script:OwnNames.Count; $i++) { for ($j = $i + 1; $j -lt $script:OwnNames.Count; $j++) { (@($script:OwnNames[$i], $script:OwnNames[$j]) | Sort-Object) -join ' <-> ' } })) {
+            $p = @($pairs[$srvPair]); $up = @($p | Where-Object Connected); $down = @($p | Where-Object { -not $_.Connected })
+            if (-not $p.Count) {
+                if ($mirrored) { Add-SsyCheck 'Spiegelstrecke' 'Spiegelpfade zwischen Servern' $srvPair 'Warnung' 'Keine Port-Verbindung zwischen diesen Servern gefunden' 'Spiegelpfade in der DataCore-Konsole prüfen (Ports mit Rolle Mirror, Zoning/Netz)' }
+                continue
+            }
+            if (-not $up.Count) { Add-SsyCheck 'Spiegelstrecke' 'Spiegelpfade zwischen Servern' $srvPair 'Kritisch' "Kein Spiegelpfad verbunden ($($p.Count) konfiguriert)" 'Gespiegelte vDisks können nicht synchron bleiben - Spiegelports, Kabel/Zoning bzw. Netz sofort prüfen' }
+            elseif ($up.Count -lt 2) { Add-SsyCheck 'Spiegelstrecke' 'Spiegelpfade zwischen Servern' $srvPair 'Warnung' "Nur ein Spiegelpfad verbunden: $($up[0].Caption)" 'Zweiten Spiegelpfad über getrennte Karte und Switch/Fabric einrichten - fällt der eine aus, laufen die Spiegel nicht mehr synchron' }
+            else { Add-SsyCheck 'Spiegelstrecke' 'Spiegelpfade zwischen Servern' $srvPair 'OK' "$($up.Count) Spiegelpfade verbunden" }
+            foreach ($d in $down) { Add-SsyCheck 'Spiegelstrecke' 'Spiegelpfad getrennt' $d.Caption 'Warnung' 'Konfigurierte Port-Verbindung ist nicht verbunden' 'Port, Kabel/Zoning bzw. iSCSI-Anmeldung prüfen' }
+        }
+    }
+    Invoke-SsyStep 'Netzwerk' 'Server-Ports' {
+        foreach ($p in $script:Ports | Where-Object { $script:OwnIds -contains "$($_.HostId)" -and "$($_.PortType)" -match 'Fibre' -and "$($_.PortMode)" -ne 'Initiator' -and $_.ServerPortProperties -and "$($_.ServerPortProperties.Role)" -match 'Frontend|Mirror' }) {
+            if (-not $p.Connected) { Add-SsyCheck 'Netzwerk' 'FC-Port ohne Link' $p.ExtendedCaption 'Warnung' "Rolle $($p.ServerPortProperties.Role), nicht verbunden" 'Kabel, SFP und Switch-Port prüfen - oder Rolle entfernen, wenn der Port bewusst nicht genutzt wird' }
+        }
     }
 }
 
@@ -895,6 +937,23 @@ function Test-SsyHostOs {
         if (-not $pf.Count) { Add-SsyCheck 'Windows' 'Auslagerungsdatei' $me 'Info' 'Keine Auslagerungsdatei' 'Für Speicherabbilder bei Abstürzen eine Auslagerungsdatei auf C: vorsehen' }
         $hf = Get-HotFix -ErrorAction SilentlyContinue | Where-Object InstalledOn | Sort-Object InstalledOn -Descending | Select-Object -First 1
         if ($hf) { $age = [int]((Get-Date) - $hf.InstalledOn).TotalDays; Add-SsyCheck 'Windows' 'Letztes Windows-Update' $me $(if ($age -gt 120) { 'Info' } else { 'OK' }) "$($hf.HotFixID) vom $($hf.InstalledOn.ToString('dd.MM.yyyy')) (vor $age Tagen)" $(if ($age -gt 120) { 'Patchstand prüfen (nur von DataCore freigegebene Updates)' }) }
+    }
+    Invoke-SsyStep 'Windows' 'Zeitquelle' {
+        $src = "$((& w32tm.exe /query /source 2>&1 | Out-String))".Trim()
+        if ($LASTEXITCODE -ne 0 -or -not $src) { Add-SsyCheck 'Windows' 'Zeitquelle' $me 'Warnung' "Zeitdienst nicht abfragbar: $(Get-SsyShort $src 120)" 'Dienst "Windows-Zeitgeber" (W32Time) starten und Zeitquelle konfigurieren' }
+        elseif ($src -match 'Local CMOS Clock|Free-running System Clock|Lokale CMOS-Uhr') { Add-SsyCheck 'Windows' 'Zeitquelle' $me 'Warnung' "Keine externe Zeitquelle: $src" 'Domänenhierarchie oder NTP-Server einrichten - abweichende Uhren zwischen den Servern erschweren Fehleranalyse und Replikation' }
+        elseif ($src -match 'VM IC Time|VMware|Hyper-V') { Add-SsyCheck 'Windows' 'Zeitquelle' $me 'Info' "Zeit kommt vom Hypervisor: $src" 'In Domänen besser die Domänenhierarchie/NTP nutzen und die Zeitsynchronisierung der Integrationsdienste/VMware Tools abschalten' }
+        else { Add-SsyCheck 'Windows' 'Zeitquelle' $me 'OK' $src }
+    }
+    Invoke-SsyStep 'Windows' 'Speicher der VM' {
+        # VMware Tools stellen die Zähler "VM Memory" bereit: Ballooning/Swapping entzieht dem Server RAM - für den DataCore-Cache kritisch
+        if (-not $script:IsVm -or -not (Get-Service -Name VMTools -ErrorAction SilentlyContinue)) { return }
+        $cs = $null; try { $cs = Get-Counter -Counter '\VM Memory\Memory Ballooned in MB', '\VM Memory\Memory Swapped in MB' -ErrorAction Stop } catch { return }
+        $v = @{}; foreach ($x in $cs.CounterSamples) { $v[($x.Path -split '\\')[-1]] = [math]::Round($x.CookedValue, 0) }
+        $bal = [double]$v['memory ballooned in mb']; $swp = [double]$v['memory swapped in mb']
+        if ($swp -gt 0) { Add-SsyCheck 'Windows' 'Speicher der VM' $me 'Kritisch' "Hypervisor lagert $swp MB RAM dieser VM aus (Ballooning $bal MB)" 'RAM der VM im Hypervisor vollständig reservieren - Auslagerung macht den DataCore-Cache extrem langsam' }
+        elseif ($bal -gt 0) { Add-SsyCheck 'Windows' 'Speicher der VM' $me 'Warnung' "Ballooning entzieht der VM $bal MB RAM" 'RAM der VM im Hypervisor vollständig reservieren (DataCore-Empfehlung für virtuelle Server)' }
+        else { Add-SsyCheck 'Windows' 'Speicher der VM' $me 'OK' 'Kein Ballooning und kein Swapping durch den Hypervisor' }
     }
     Invoke-SsyStep 'Windows' 'Ereignisprotokoll' {
         $start = (Get-Date).AddHours(-24)
@@ -1438,7 +1497,7 @@ function Invoke-SsyDiagnosis([int]$Seconds = 30, [switch]$SkipPerformance, [swit
         Write-SsyProgress 8 'Prüfe Gruppe, Lizenz, Server, Zeit, Sicherung, Alarmierung …'; Test-SsyGroupAndServers
         Write-SsyProgress 16 'Prüfe Pools und Disks …'; Test-SsyPoolsDisks
         Write-SsyProgress 22 'Prüfe virtuelle Disks und Spiegel …'; Test-SsyVirtualDisks
-        Write-SsyProgress 28 'Prüfe Host-Pfade …'; Test-SsyHostPaths
+        Write-SsyProgress 28 'Prüfe Host-Pfade und Spiegelpfade …'; Test-SsyHostPaths; Test-SsyFabric
         Write-SsyProgress 33 'Prüfe Replikation, Snapshots, Monitore und Alarme …'; Test-SsyProtection; Test-SsyMonitorsAlerts
         if (-not (Test-SsyOffline)) {
             Write-SsyProgress 40 'Prüfe Windows (Dienste, Energie, CPU, Ereignisse, Sicherheit) …'; Test-SsyHostOs
@@ -1551,6 +1610,41 @@ function New-SsyDemoResult([string]$ToolVersion = '') {
     $checks = @($script:Checks.ToArray() | Sort-Object @{ e = 'Rank'; Descending = $true }, Category, Check, Object)
     [pscustomobject]@{ Time = (Get-Date).ToString('dd.MM.yyyy HH:mm'); Server = 'SDS-A'; Group = 'DEMO-GROUP'; Seconds = 60; ToolVersion = "$ToolVersion (Demo)"
         Checks = $checks; Measurements = $m; MeasurementText = (Format-SsyMeasurement $m); InventoryText = $script:Inventory.ToString(); Assessment = (Get-SsyAssessment); Comparison = $null }
+}
+
+# Gruppenbericht: führt die JSON-Berichte mehrerer Server einer Gruppe zusammen. Gruppenweite Befunde (DataCore) erscheinen einmal
+# (bei Abweichung der schlechtere), serverlokale Befunde (Windows, Netzwerk, Spiegelstrecke) mit vorangestelltem Servernamen.
+function Merge-SsyResults($Results, [string]$ToolVersion = '') {
+    $local = 'Windows', 'Netzwerk', 'Spiegelstrecke'
+    $script:Checks = New-Object System.Collections.Generic.List[object]; $script:PerfNarrative = ''
+    $rs = @($Results | Where-Object { $_ })
+    if ($rs.Count -lt 1) { throw 'Keine Berichte zum Zusammenführen.' }
+    $groups = @($rs | ForEach-Object { "$($_.Group)" } | Sort-Object -Unique)
+    $seen = @{}
+    foreach ($r in $rs) {
+        foreach ($c in (Get-SsyArray $r.Checks)) {
+            if (-not $c) { continue }
+            $obj = "$($c.Object)"
+            if ($local -contains $c.Category -and $obj -notmatch [regex]::Escape("$($r.Server)")) { $obj = "$($r.Server): $obj" }
+            $key = "$($c.Category)|$($c.Check)|$obj"
+            $n = [pscustomobject]@{ Status = "$($c.Status)"; Rank = [int]$c.Rank; Category = "$($c.Category)"; Check = "$($c.Check)"; Object = $obj; Result = "$($c.Result)"
+                Recommendation = "$($c.Recommendation)"; Details = "$($c.Details)"; Key = $key; Accepted = "$($c.Accepted)" }
+            if ($seen.ContainsKey($key)) {
+                if ($n.Rank -gt $seen[$key].Rank) { $i = $script:Checks.IndexOf($seen[$key]); $script:Checks[$i] = $n; $seen[$key] = $n }
+                continue
+            }
+            $seen[$key] = $n; $script:Checks.Add($n)
+        }
+    }
+    if ($groups.Count -gt 1) { Add-SsyCheck 'Tool' 'Gruppenbericht' ($groups -join ', ') 'Info' "Berichte aus verschiedenen Servergruppen zusammengeführt: $($groups -join ', ')" 'Nur Berichte derselben Gruppe zusammenführen' }
+    $first = $rs[0]
+    $script:PerfNarrative = "Gruppenbericht aus $($rs.Count) Server-Berichten ($((@($rs | ForEach-Object { $_.Server })) -join ', ')). Messwerte aus dem Bericht von $($first.Server); die DataCore-Zähler gelten gruppenweit."
+    $checks = @($script:Checks.ToArray() | Sort-Object @{ e = 'Rank'; Descending = $true }, Category, Check, Object)
+    [pscustomobject]@{
+        Time = ((@($rs | ForEach-Object { "$($_.Server) $($_.Time)" })) -join ' / '); Server = ((@($rs | ForEach-Object { "$($_.Server)" } | Sort-Object -Unique)) -join ' + '); Group = ($groups -join ', ')
+        Seconds = $first.Seconds; ToolVersion = $ToolVersion; Checks = $checks; Measurements = @(Get-SsyArray $first.Measurements); MeasurementText = "$($first.MeasurementText)"
+        InventoryText = ((@($rs | ForEach-Object { "########## Bestand laut $($_.Server) ##########`r`n$($_.InventoryText)" })) -join "`r`n"); Assessment = (Get-SsyAssessment); Comparison = $null
+    }
 }
 
 function ConvertTo-SsyJson($Result) {
@@ -1823,6 +1917,20 @@ if ($Demo -or $CaptureDir) {
     if ($JsonPath) { [IO.File]::WriteAllText($JsonPath, (ConvertTo-SsyJson $demoResult), $utf8); "Demo-JSON gespeichert: $JsonPath" }
     if ($NoGui) { $demoResult.Assessment.Summary; return }
     Show-SsyGui -Result $demoResult -CaptureDir $CaptureDir; return
+}
+
+if ($MergeReports) {
+    # Gruppenbericht aus den JSON-Berichten mehrerer Server (braucht weder SANsymphony noch Adminrechte); Exit-Code wie -NoGui
+    . ([scriptblock]::Create($CoreScript))
+    try {
+        $list = @(foreach ($f in $MergeReports) { foreach ($p in ("$f" -split ',')) { if ($p.Trim()) { Get-Content -Path $p.Trim() -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json } } })
+        $r = Merge-SsyResults $list $ToolVersion
+    } catch { Write-Host "FEHLER: Gruppenbericht nicht möglich: $($_.Exception.Message)" -ForegroundColor Red; exit 3 }
+    ''; $r.Assessment.Summary; ''
+    $utf8 = New-Object Text.UTF8Encoding $true
+    if ($ReportPath) { [IO.File]::WriteAllText($ReportPath, (ConvertTo-SsyHtml $r), $utf8); "Gruppenbericht gespeichert: $ReportPath" }
+    if ($JsonPath) { [IO.File]::WriteAllText($JsonPath, (ConvertTo-SsyJson $r), $utf8); "JSON gespeichert: $JsonPath" }
+    exit $(switch ($r.Assessment.Grade) { 'Grün' { 0 } 'Gelb' { 1 } default { 2 } })
 }
 
 if ($ImportRaw) { $NoGui = $true }   # Offline-Analyse in der Konsole (in der Oberfläche: Schaltfläche »Offline-Analyse …«)

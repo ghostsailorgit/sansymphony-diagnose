@@ -159,6 +159,12 @@ Describe 'Vollständiger Lauf gegen nachgebildetes DataCore' {
     }
     It 'meldet "ein Pfad je Server" einmal je Host' { @(& $script:Find 'Host-Pfade' 'Pfade je Server' $null).Count | Should -Be 1 }
     It 'erkennt den fehlenden Sicherungsordner' { (& $script:Find 'Betrieb' 'Konfigurationssicherung' 'SDS-B').Status | Should -Be 'Warnung' }
+    It 'warnt bei nur einem Spiegelpfad zwischen den Servern' {
+        $c = & $script:Find 'Spiegelstrecke' 'Spiegelpfade zwischen Servern' 'SDS-A <-> SDS-B'
+        $c.Status | Should -Be 'Warnung'
+        $c.Result | Should -Match 'MR1 on SDS-A to MR1 on SDS-B'
+    }
+    It 'prüft die Zeitquelle des Servers' { @(& $script:Find 'Windows' 'Zeitquelle' $null).Count | Should -Be 1 }
     It 'misst Leistung (100 IOPS, 0,3 ms)' {
         $s = $script:Res.Measurements | Where-Object { $_.Kind -eq 'Server' -and $_.Name -eq 'SDS-A' }
         $s.FeIOPS | Should -Be 100
@@ -277,6 +283,33 @@ Describe 'Rohdaten: Aufzeichnen und offline auswerten' {
         $r.ExitCode | Should -Be 2 -Because $r.Output
         (Get-Content $json -Raw -Encoding UTF8 | ConvertFrom-Json).Assessment.Grade | Should -Be 'Rot'
     }
+}
+
+Describe 'Gruppenbericht aus mehreren Server-Berichten' {
+    BeforeAll {
+        Initialize-SsyFakeDataCore
+        $a = & $script:Core { Invoke-SsyDiagnosis -SkipPerformance -ToolVersion 'test' }
+        $b = & $script:Core { Invoke-SsyDiagnosis -SkipPerformance -ToolVersion 'test' }
+        $b.Server = 'ANDERER-SERVER'   # zweiter Bericht "von einem anderen Server" derselben Gruppe
+        $script:JA = Join-Path $TestDrive 'a.json'; $script:JB = Join-Path $TestDrive 'b.json'
+        $utf8 = New-Object Text.UTF8Encoding $true
+        [IO.File]::WriteAllText($script:JA, (& $script:Core { param($r) ConvertTo-SsyJson $r } $a), $utf8)
+        [IO.File]::WriteAllText($script:JB, (& $script:Core { param($r) ConvertTo-SsyJson $r } $b), $utf8)
+        $script:MJ = Join-Path $TestDrive 'gruppe.json'; $script:MH = Join-Path $TestDrive 'gruppe.html'
+        $script:MR = Invoke-SsyTool @('-MergeReports', "$($script:JA),$($script:JB)", '-JsonPath', $script:MJ, '-ReportPath', $script:MH)
+        $script:M = Get-Content $script:MJ -Raw -Encoding UTF8 | ConvertFrom-Json
+        $script:A = $a
+    }
+    It 'endet mit Exit-Code nach Ampel' { $script:MR.ExitCode | Should -Be 2 -Because $script:MR.Output }
+    It 'führt gruppenweite Befunde nicht doppelt' {
+        @($script:M.Checks | Where-Object { $_.Check -eq 'Schreib-Cache-Modus' -and $_.Object -eq 'SDS-B' }).Count | Should -Be 1
+    }
+    It 'führt serverlokale Befunde je Server mit Servernamen' {
+        @($script:M.Checks | Where-Object { $_.Category -eq 'Windows' -and $_.Check -eq 'Zeitquelle' }).Count | Should -Be 2
+        @($script:M.Checks | Where-Object { $_.Category -eq 'Windows' -and $_.Object -like 'ANDERER-SERVER*' }).Count | Should -BeGreaterThan 0
+    }
+    It 'nennt beide Server' { $script:M.Server | Should -Match 'ANDERER-SERVER' }
+    It 'schreibt einen HTML-Gruppenbericht' { Get-Content $script:MH -Raw -Encoding UTF8 | Should -Match 'Gruppenbericht aus 2 Server-Berichten' }
 }
 
 Describe 'Kommandozeile' {

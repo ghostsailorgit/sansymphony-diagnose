@@ -35,6 +35,12 @@ AfterAll {
 Describe 'Skriptdatei' {
     It 'hat keine Syntaxfehler' { $script:ParseErrors | Should -BeNullOrEmpty }
     It 'enthält die Kernlogik' { $script:CoreText.Length | Should -BeGreaterThan 10000 }
+    It 'enthält keine typografischen Anführungszeichen (PowerShell wertet sie als Stringgrenzen)' {
+        # Feldtest: ein Text mit deutschen Anführungszeichen um $x wurde mitten im Text beendet und in Argumente zerlegt -> Absturz im Dialog
+        $bad = [char[]](0x201C, 0x201D, 0x201E, 0x2018, 0x2019, 0x201A)
+        $lines = @(Get-Content $script:ScriptPath -Encoding UTF8 | Select-String -Pattern ('[' + (-join $bad) + ']') | ForEach-Object { "Zeile $($_.LineNumber)" })
+        $lines | Should -BeNullOrEmpty
+    }
     It 'ist UTF-8 mit BOM (Umlaute in Windows PowerShell 5.1)' {
         $b = [IO.File]::ReadAllBytes($script:ScriptPath)[0..2]
         ($b -join ',') | Should -Be '239,187,191'
@@ -406,5 +412,6 @@ Describe 'Kommandozeile' {
     It 'baut die Oberfläche ohne Fehler auf' {
         $r = Invoke-SsyTool @('-BuildFormOnly')
         $r.Output | Should -Match 'Oberfläche aufgebaut'
+        $r.Output | Should -Match "Dialog 'Befund akzeptieren' mit 10 Elementen" -Because $r.Output
     }
 }

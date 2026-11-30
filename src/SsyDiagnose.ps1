@@ -1817,35 +1817,42 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
 
     # --- Befund akzeptieren: schreibt eine Ausnahme in die Konfigurationsdatei und bewertet das aktuelle Ergebnis sofort neu
     $cfgPath = { if ($ConfigPath) { $ConfigPath } else { Join-Path $PSScriptRoot 'SsyDiagnose.config.json' } }
+    # Dialog getrennt aufgebaut, damit -BuildFormOnly (CI) ihn unsichtbar mitprüfen kann. Die Handler greifen über Tag/Absender
+    # auf die Steuerelemente zu, nicht über Variablen - die Funktion ist beim Klick bereits beendet.
+    $newAcceptDialog = {
+        param($c, [string]$p)
+        $mkc = { param($type, [string]$text, [int]$x, [int]$y, [int]$w, [int]$h) $o = New-Object $type; $o.Text = $text; $o.Location = New-Object System.Drawing.Point($x, $y); $o.Size = New-Object System.Drawing.Size($w, $h); $o }
+        $d = New-Object System.Windows.Forms.Form; $d.Text = 'Befund akzeptieren'; $d.ClientSize = New-Object System.Drawing.Size(560, 300); $d.StartPosition = 'CenterParent'
+        $d.FormBorderStyle = 'FixedDialog'; $d.MaximizeBox = $false; $d.MinimizeBox = $false; $d.ShowInTaskbar = $false; $d.Font = $font
+        $l1 = & $mkc System.Windows.Forms.Label ('[' + $c.Status + '] ' + $c.Category + ' / ' + $c.Check + "`r`n" + (Get-SsyShort "$($c.Object)" 80)) 12 10 536 40; $l1.UseMnemonic = $false
+        $l2 = & $mkc System.Windows.Forms.Label 'Grund (Pflicht, erscheint im Bericht):' 12 56 536 20
+        $tb = & $mkc System.Windows.Forms.TextBox '' 12 78 536 24
+        $rb1 = & $mkc System.Windows.Forms.RadioButton ('Nur dieses Objekt: ' + (Get-SsyShort "$($c.Object)" 60)) 12 112 536 22; $rb1.Checked = $true; $rb1.UseMnemonic = $false
+        $rb2 = & $mkc System.Windows.Forms.RadioButton ('Alle Objekte der Prüfung: ' + $c.Check) 12 136 536 22; $rb2.UseMnemonic = $false
+        $cb = & $mkc System.Windows.Forms.CheckBox 'Gültig bis' 12 172 100 22
+        $dtp = New-Object System.Windows.Forms.DateTimePicker; $dtp.Location = New-Object System.Drawing.Point(116, 170); $dtp.Width = 140; $dtp.Format = 'Short'; $dtp.Value = (Get-Date).AddDays(180); $dtp.Enabled = $false
+        $cb.Tag = $dtp; $cb.Add_CheckedChanged({ param($s, $e) $s.Tag.Enabled = $s.Checked })
+        $l3 = & $mkc System.Windows.Forms.Label ("Wird gespeichert in:`r`n" + $p) 12 206 536 36; $l3.ForeColor = [System.Drawing.Color]::DimGray; $l3.UseMnemonic = $false
+        $ok = & $mkc System.Windows.Forms.Button 'Akzeptieren' 352 258 96 28; $ok.DialogResult = 'OK'
+        $cancel = & $mkc System.Windows.Forms.Button 'Abbrechen' 456 258 92 28; $cancel.DialogResult = 'Cancel'
+        $ok.Tag = $tb; $ok.Add_Click({ param($s, $e) if (-not $s.Tag.Text.Trim()) { [void][System.Windows.Forms.MessageBox]::Show('Bitte einen Grund angeben - er erscheint im Bericht.', 'Befund akzeptieren', 'OK', 'Information'); $s.FindForm().DialogResult = 'None' } })
+        $d.Controls.AddRange(@($l1, $l2, $tb, $rb1, $rb2, $cb, $dtp, $l3, $ok, $cancel)); $d.AcceptButton = $ok; $d.CancelButton = $cancel
+        @{ Form = $d; Reason = $tb; OnlyObject = $rb1; HasUntil = $cb; Until = $dtp }
+    }
     $acceptFinding = {
         $c = if ($grid.SelectedRows.Count) { $grid.SelectedRows[0].Tag }
         if (-not $c -or $c.Rank -lt 1 -or $c.Category -eq 'Tool') { return }
         $p = & $cfgPath
-        $mkc = { param($type, $text, $x, $y, $w, $h) $o = New-Object $type; $o.Text = $text; $o.Location = New-Object System.Drawing.Point($x, $y); $o.Size = New-Object System.Drawing.Size($w, $h); $o }
-        $d = New-Object System.Windows.Forms.Form; $d.Text = 'Befund akzeptieren'; $d.ClientSize = New-Object System.Drawing.Size(560, 300); $d.StartPosition = 'CenterParent'
-        $d.FormBorderStyle = 'FixedDialog'; $d.MaximizeBox = $false; $d.MinimizeBox = $false; $d.ShowInTaskbar = $false; $d.Font = $font
-        $l1 = & $mkc System.Windows.Forms.Label "[$($c.Status)] $($c.Category) / $($c.Check)`r`n$(Get-SsyShort $c.Object 80)" 12 10 536 40; $l1.UseMnemonic = $false
-        $l2 = & $mkc System.Windows.Forms.Label 'Grund (Pflicht, erscheint im Bericht):' 12 56 536 20
-        $tb = & $mkc System.Windows.Forms.TextBox '' 12 78 536 24
-        $rb1 = & $mkc System.Windows.Forms.RadioButton "Nur dieses Objekt: $(Get-SsyShort $c.Object 60)" 12 112 536 22; $rb1.Checked = $true; $rb1.UseMnemonic = $false
-        $rb2 = & $mkc System.Windows.Forms.RadioButton "Alle Objekte der Prüfung „$($c.Check)“" 12 136 536 22; $rb2.UseMnemonic = $false
-        $cb = & $mkc System.Windows.Forms.CheckBox 'Gültig bis' 12 172 100 22
-        $dtp = New-Object System.Windows.Forms.DateTimePicker; $dtp.Location = New-Object System.Drawing.Point(116, 170); $dtp.Width = 140; $dtp.Format = 'Short'; $dtp.Value = (Get-Date).AddDays(180); $dtp.Enabled = $false
-        $cb.Add_CheckedChanged({ $dtp.Enabled = $cb.Checked })
-        $l3 = & $mkc System.Windows.Forms.Label "Wird gespeichert in:`r`n$p" 12 206 536 36; $l3.ForeColor = [System.Drawing.Color]::DimGray; $l3.UseMnemonic = $false
-        $ok = & $mkc System.Windows.Forms.Button 'Akzeptieren' 352 258 96 28; $ok.DialogResult = 'OK'
-        $cancel = & $mkc System.Windows.Forms.Button 'Abbrechen' 456 258 92 28; $cancel.DialogResult = 'Cancel'
-        $ok.Add_Click({ if (-not $tb.Text.Trim()) { [void][System.Windows.Forms.MessageBox]::Show('Bitte einen Grund angeben - er erscheint im Bericht.', 'Befund akzeptieren', 'OK', 'Information'); $d.DialogResult = 'None' } })
-        $d.Controls.AddRange(@($l1, $l2, $tb, $rb1, $rb2, $cb, $dtp, $l3, $ok, $cancel)); $d.AcceptButton = $ok; $d.CancelButton = $cancel
-        if ($d.ShowDialog($form) -ne 'OK') { $d.Dispose(); return }
+        $dlg = & $newAcceptDialog $c $p
         try {
-            Add-SsyConfigException -Path $p -Check $c.Check -Category $c.Category -Object $(if ($rb1.Checked) { $c.Object } else { '' }) -Reason $tb.Text -Until $(if ($cb.Checked) { $dtp.Value.Date } else { $null })
+            if ($dlg.Form.ShowDialog($form) -ne 'OK') { return }
+            Add-SsyConfigException -Path $p -Check $c.Check -Category $c.Category -Object $(if ($dlg.OnlyObject.Checked) { $c.Object } else { '' }) -Reason $dlg.Reason.Text -Until $(if ($dlg.HasUntil.Checked) { $dlg.Until.Value.Date } else { $null })
             $script:ConfigPath = $p   # weitere Läufe in dieser Sitzung nutzen dieselbe Datei
             [void](Update-SsyResultExceptions $script:GuiResult $p)
             & $showResult
             $lblStatus.Text = "Befund akzeptiert - gespeichert in $p"
         } catch { [void][System.Windows.Forms.MessageBox]::Show("Ausnahme konnte nicht gespeichert werden:`r`n$($_.Exception.Message)", 'Befund akzeptieren', 'OK', 'Warning') }
-        finally { $d.Dispose() }
+        finally { $dlg.Form.Dispose() }
     }
     $ctx = New-Object System.Windows.Forms.ContextMenuStrip
     $miAccept = $ctx.Items.Add('Befund akzeptieren …'); $miCfg = $ctx.Items.Add('Konfigurationsdatei öffnen')
@@ -1958,7 +1965,12 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
         })
     $form.Add_FormClosing({ $timer.Stop(); if ($script:Job -and "$($script:Job.PS.InvocationStateInfo.State)" -eq 'Running') { try { $script:Job.PS.Stop() } catch {} } })
 
-    if ($NoShow) { "Oberfläche aufgebaut: $($form.Controls.Count) Hauptbereiche, $($grid.Columns.Count) Spalten, $($tabs.TabPages.Count) Reiter, Filter und Detailbereich"; $form.Dispose(); return }
+    if ($NoShow) {
+        # Auch die erst beim Klick erzeugten Dialoge einmal unsichtbar aufbauen - mit Sonderzeichen im Namen (Feldtest: Absturz)
+        $probe = [pscustomobject]@{ Status = 'Warnung'; Category = 'Betrieb'; Check = 'Alarmierung (E-Mail/Syslog) [x] *'; Object = 'Server Group'; Rank = 2 }
+        $dlg = & $newAcceptDialog $probe 'C:\Temp\SsyDiagnose.config.json'; $n = $dlg.Form.Controls.Count; $dlg.Form.Dispose()
+        "Oberfläche aufgebaut: $($form.Controls.Count) Hauptbereiche, $($grid.Columns.Count) Spalten, $($tabs.TabPages.Count) Reiter, Filter und Detailbereich; Dialog 'Befund akzeptieren' mit $n Elementen"; $form.Dispose(); return
+    }
     if ($Result) {
         # Vorab geladenes Ergebnis (Demo): sofort anzeigen; »Diagnose starten« bleibt für echte Läufe verfügbar
         $form.Add_Shown({ $script:GuiResult = $Result; & $showResult; $lblStatus.Text = 'Demo-Modus: frei erfundene Beispieldaten.' })

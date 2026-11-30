@@ -67,6 +67,24 @@ Describe 'Ping-Auswertung (sprachunabhängig)' {
     }
 }
 
+Describe 'Konfigurationssicherung erkennen' {
+    It 'findet die neueste DataCore-Sicherung am Namen und ignoriert andere Dateien' {
+        $d = Join-Path $TestDrive 'backup'; New-Item -ItemType Directory $d | Out-Null
+        'x' | Set-Content (Join-Path $d 'BACKUP_2026_11_30_13_56_14_NODE1-1')
+        New-Item -ItemType Directory (Join-Path $d 'BACKUP_2026_10_01_08_00_00_NODE1-1') | Out-Null
+        'x' | Set-Content (Join-Path $d 'notiz.txt')                       # neuer, aber keine Sicherung
+        'x' | Set-Content (Join-Path $d 'BACKUP_kaputt_NODE1-1')
+        $b = Get-SsyLatestBackup $d
+        $b.Name | Should -Be 'BACKUP_2026_11_30_13_56_14_NODE1-1'
+        $b.Time | Should -Be (Get-Date -Year 2026 -Month 11 -Day 30 -Hour 13 -Minute 56 -Second 14 -Millisecond 0)
+    }
+    It 'liefert nichts, wenn keine Sicherung im Ordner liegt' {
+        $d = Join-Path $TestDrive 'leer'; New-Item -ItemType Directory $d | Out-Null
+        'x' | Set-Content (Join-Path $d 'notiz.txt')
+        Get-SsyLatestBackup $d | Should -BeNullOrEmpty
+    }
+}
+
 Describe 'Netz-Hilfsfunktionen' {
     It 'Portlisten: <L> enthält <P> = <E>' -TestCases @(
         @{ L = @('3260'); P = 3260; E = $true }, @{ L = @('80,3260'); P = 3260; E = $true }, @{ L = @('3000-4000'); P = 3793; E = $true }

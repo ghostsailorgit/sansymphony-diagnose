@@ -148,6 +148,17 @@ function Get-SsyData([string]$Category, [string]$What, [scriptblock]$Query) {
         return $null
     }
 }
+# Neueste DataCore-Konfigurationssicherung in einem Ordner. Sicherungen heißen BACKUP_JJJJ_MM_TT_hh_mm_ss_<Server> (Datei oder Ordner);
+# andere Dateien im Ordner zählen nicht. Das Alter kommt aus dem Namen - Kopieren/Verschieben ändert sonst das Dateidatum.
+function Get-SsyLatestBackup([string]$Folder) {
+    $best = $null
+    foreach ($i in @(Get-ChildItem -Path $Folder -ErrorAction SilentlyContinue)) {
+        if ($i.Name -notmatch '^BACKUP_(\d{4})_(\d{2})_(\d{2})_(\d{2})_(\d{2})_(\d{2})_') { continue }
+        try { $t = New-Object DateTime ([int]$Matches[1]), ([int]$Matches[2]), ([int]$Matches[3]), ([int]$Matches[4]), ([int]$Matches[5]), ([int]$Matches[6]) } catch { continue }
+        if (-not $best -or $t -gt $best.Time) { $best = [pscustomobject]@{ Name = $i.Name; Time = $t } }
+    }
+    $best
+}
 function Test-SsyProp($Obj, [string]$Name) { ($null -ne $Obj) -and ($null -ne $Obj.PSObject.Properties[$Name]) }
 function Add-SsyInventory([string]$Title, $Rows, [string[]]$Columns) {
     [void]$script:Inventory.AppendLine("=== $Title ===")
@@ -490,10 +501,10 @@ function Test-SsyGroupAndServers {
             $f = "$(Get-DcsBackUpFolder -Server $s.Caption -ErrorAction Stop)"
             if (-not $f) { Add-SsyCheck 'Betrieb' 'Konfigurationssicherung' $s.Caption 'Warnung' 'Kein Sicherungsordner für die DataCore-Konfiguration festgelegt' 'Sicherungsordner festlegen und Konfiguration regelmäßig sichern (Backup-DcsConfiguration)'; continue }
             if ("$($s.Id)" -eq $script:LocalServerId -and -not (Test-SsyOffline)) {
-                $last = Get-ChildItem -Path $f -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-                if (-not $last) { Add-SsyCheck 'Betrieb' 'Konfigurationssicherung' $s.Caption 'Warnung' "Ordner $f enthält keine Sicherung" 'Konfiguration sichern und regelmäßig wiederholen' }
+                $last = Get-SsyLatestBackup $f
+                if (-not $last) { Add-SsyCheck 'Betrieb' 'Konfigurationssicherung' $s.Caption 'Warnung' "Ordner $f enthält keine DataCore-Sicherung (BACKUP_JJJJ_MM_TT_hh_mm_ss_<Server>)" 'Konfiguration sichern (Backup-DcsConfiguration) und regelmäßig wiederholen' }
                 else {
-                    $age = [int]((Get-Date) - $last.LastWriteTime).TotalDays
+                    $age = [int]((Get-Date) - $last.Time).TotalDays
                     $st = if ($age -gt $script:T.BackupWarnDays) { 'Warnung' } else { 'OK' }
                     Add-SsyCheck 'Betrieb' 'Konfigurationssicherung' $s.Caption $st "Letzte Sicherung: $($last.Name) vor $age Tag(en)" $(if ($st -ne 'OK') { 'Konfiguration nach jeder Änderung und regelmäßig sichern' })
                 }

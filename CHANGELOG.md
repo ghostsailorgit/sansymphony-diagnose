@@ -29,6 +29,7 @@ Schwerpunkt: keine stillen Lücken mehr – was nicht geprüft werden konnte, wi
 - Antwortet die Gegenstelle nicht auf Ping, ist Port 3260 aber erreichbar: Hinweis „ICMP gefiltert“ statt Paketverlust- und MTU-Alarm.
 - Firewall: Prüfung je Port (3260, 3793) auf eine wirksame eingehende Freigabe; Regeln mit Port „Any“ zählen nur ohne Programm-, Dienst-, Paket- oder Benutzerbindung oder für DataCore-Programme.
 - Spiegelzustand nur noch für vDisks der eigenen Gruppe; Alarme werden nur einmal abgefragt.
+- Konfigurationssicherung: zählt nur echte DataCore-Sicherungen (`BACKUP_JJJJ_MM_TT_hh_mm_ss_<Server>`, Datei oder Ordner) und nimmt das Alter aus dem Namen; bisher galt jede beliebige Datei im Ordner als Sicherung.
 - DataCore-Cmdlets werden nicht mehr gesucht, wenn sie bereits geladen sind.
 
 ### Behoben

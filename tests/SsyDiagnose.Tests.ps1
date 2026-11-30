@@ -327,6 +327,15 @@ Describe 'Kommandozeile' {
         $r = Invoke-SsyTool @('-NoGui', '-SkipPerformance')
         $r.ExitCode | Should -Be 3 -Because $r.Output
     }
+    It 'baut das Release-Paket mit allen Dateien' {
+        $ver = [regex]::Match((Get-Content $script:ScriptPath -Raw), "\`$ToolVersion = '([^']+)'").Groups[1].Value
+        $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $script:Root 'build\New-ReleasePackage.ps1') -Version $ver 2>&1 | Out-String
+        $zip = Join-Path $script:Root "dist\SsyDiagnose-$ver.zip"
+        Test-Path $zip | Should -BeTrue -Because $out
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $z = [IO.Compression.ZipFile]::OpenRead($zip); try { $names = @($z.Entries.Name) | Sort-Object } finally { $z.Dispose() }
+        ($names -join ',') | Should -Be 'LICENSE,LIESMICH.txt,SsyDiagnose.config.example.json,SsyDiagnose.ps1,Start-SsyDiagnose.cmd'
+    }
     It 'baut die Oberfläche ohne Fehler auf' {
         $r = Invoke-SsyTool @('-BuildFormOnly')
         $r.Output | Should -Match 'Oberfläche aufgebaut'

@@ -17,7 +17,7 @@ if ((Get-Content $script -Raw) -notmatch "\`$ToolVersion = '$([regex]::Escape($V
 
 $zip = Join-Path $out "SsyDiagnose-$Version.zip"
 if (Test-Path $zip) { Remove-Item $zip }
-Compress-Archive -Path (Join-Path $src 'SsyDiagnose.ps1'), (Join-Path $src 'Start-SsyDiagnose.cmd'), (Join-Path $src 'LIESMICH.txt'), (Join-Path $root 'LICENSE') -DestinationPath $zip
+Compress-Archive -Path (Join-Path $src 'SsyDiagnose.ps1'), (Join-Path $src 'Start-SsyDiagnose.cmd'), (Join-Path $src 'LIESMICH.txt'), (Join-Path $src 'SsyDiagnose.config.example.json'), (Join-Path $root 'LICENSE') -DestinationPath $zip
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
 "$hash  SsyDiagnose-$Version.zip" | Set-Content -Path "$zip.sha256" -Encoding ASCII
 "Paket: $zip"

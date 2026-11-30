@@ -2,6 +2,28 @@
 
 Alle nennenswerten Änderungen an diesem Projekt. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [SemVer](https://semver.org/lang/de/).
 
+## [Unreleased] – 1.1.0
+
+Schwerpunkt: keine stillen Lücken mehr – was nicht geprüft werden konnte, wird sichtbar statt als OK zu erscheinen.
+
+### Neu
+- Bereich **Tool**: gescheiterte oder in der SANsymphony-Version fehlende Abfragen, fehlende Objekteigenschaften (Datenmodell-Prüfung), nicht lesbare Leistungszähler und Snapshots ohne Zeitstempel werden gemeldet. Tool-Befunde zählen nicht zur Punktzahl; die Zusammenfassung meldet „Ergebnis unvollständig“.
+- Spiegelstrecke: Laufzeit unter 1 ms per TCP-Verbindungsaufbau zu Port 3260 (Median/Max aus 10 Messungen), Schwellwerte `RttWarnMs` = 1 und `RttCritMs` = 5.
+- Konsolenmodus: Prüfung auf Administratorrechte und Exit-Codes (0 Grün, 1 Gelb, 2 Rot, 3 Diagnose nicht möglich).
+- Virenschutz: Erkennung eines anderen Virenschutzes bzw. Defender im Passivmodus; Prozess-Ausnahmen werden angezeigt.
+
+### Geändert
+- Ping-Auswertung sprachunabhängig (Antworten über `TTL=` statt über übersetzte Statistikzeilen) – bisher meldete ein nicht deutsch-/englischsprachiges Windows 100 % Paketverlust.
+- Antwortet die Gegenstelle nicht auf Ping, ist Port 3260 aber erreichbar: Hinweis „ICMP gefiltert“ statt Paketverlust- und MTU-Alarm.
+- Firewall: Prüfung je Port (3260, 3793) auf eine wirksame eingehende Freigabe; Regeln mit Port „Any“ zählen nur ohne Programm-, Dienst-, Paket- oder Benutzerbindung oder für DataCore-Programme.
+- Spiegelzustand nur noch für vDisks der eigenen Gruppe; Alarme werden nur einmal abgefragt.
+- DataCore-Cmdlets werden nicht mehr gesucht, wenn sie bereits geladen sind.
+
+### Behoben
+- Falsche Befunde bei gescheiterten Abfragen: „Keine Hosts registriert“, „Kein Pufferordner gesetzt“, „Weder E-Mail- noch Syslog-Benachrichtigung“, „Partnergruppe ohne Replikation“, „Kein Witness“.
+- Lizenz-Compliance, MPIO und „An Host ausgeliefert“ werteten fehlende Eigenschaften als OK bzw. als Befund.
+- Firewall-Prüfung war fast immer grün, weil jede Regel mit Port „Any“ zählte.
+
 ## [1.0.0] – 2026-11-27
 
 Erste öffentliche Version.

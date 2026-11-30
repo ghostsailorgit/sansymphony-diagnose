@@ -1,4 +1,4 @@
-﻿SANsymphony Diagnose 1.0.0
+﻿SANsymphony Diagnose 1.1.0
 ==========================
 
 Prüft einen DataCore-SANsymphony-Server und seine Servergruppe umfassend (rund 100
@@ -35,6 +35,7 @@ Ohne Oberfläche
   powershell -ExecutionPolicy Bypass -File SsyDiagnose.ps1 -NoGui -Seconds 60 ^
      -ReportPath C:\Temp\bericht.html -JsonPath C:\Temp\bericht.json
   Weitere Schalter: -SkipPerformance  -DeepAnalysis  -CompareWith C:\Temp\alt.json
+  Exit-Code: 0 = Grün, 1 = Gelb, 2 = Rot, 3 = Diagnose nicht möglich (z. B. keine Adminrechte)
 
 Bereiche und Prüfungen
 ----------------------
@@ -67,9 +68,22 @@ Leistung            Host-Antwortzeit mit Ursachenkette, Spiegel-Latenz, Pool-/Di
                     Warteschlangen, Cache-Treffer, Pool-Asymmetrie, Destage, Port-Fehler/Busy,
                     Poller-Last, Replikationsdurchsatz
 
+Bereich "Tool"      Abfragen, die gescheitert sind oder in dieser SANsymphony-Version fehlen,
+                    und fehlende Objekteigenschaften. Diese Befunde zählen nicht zur Punktzahl;
+                    gibt es welche, steht "Ergebnis unvollständig" in der Zusammenfassung.
+
 Hinweis: Netzwerk-, Windows- und Sitzungsprüfungen gelten für den Server, auf dem das Tool
 läuft. Für ein vollständiges Bild auf jedem Server der Gruppe ausführen.
 Voraussetzungen: Windows PowerShell 5.1, Administratorrechte, DataCore-PowerShell-Cmdlets.
+
+Neu in 1.1.0 (Details: CHANGELOG im Repository)
+-----------------------------------------------
+- Keine stillen Lücken: scheitert eine Abfrage oder fehlt eine Eigenschaft, erscheint ein Befund im
+  Bereich "Tool" und die Prüfung gilt als "nicht prüfbar" statt als OK. Solche Befunde zählen nicht zur
+  Punktzahl; die Zusammenfassung meldet dann "Ergebnis unvollständig".
+- Spiegelstrecke: Laufzeit unter 1 ms (TCP-Verbindungsaufbau zu Port 3260), Ping sprachunabhängig.
+- Genauere Firewall- und Virenschutz-Prüfung.
+- Ohne Oberfläche: Exit-Code 0 = Grün, 1 = Gelb, 2 = Rot, 3 = Diagnose nicht möglich.
 
 Demo ohne SANsymphony (Beispieldaten, keine Adminrechte nötig):
   powershell -ExecutionPolicy Bypass -File SsyDiagnose.ps1 -Demo

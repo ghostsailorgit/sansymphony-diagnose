@@ -98,12 +98,17 @@ Weitere Funktionen: Ampel mit Punktzahl, Kacheln je Bereich (Klick filtert), Ges
 | `-CompareWith datei.json` | mit früherem Lauf vergleichen |
 | `-Demo` | Beispieldaten, kein SANsymphony nötig |
 
+Exit-Code ohne Oberfläche (für geplante Aufgaben und Monitoring): `0` = Grün, `1` = Gelb, `2` = Rot, `3` = Diagnose nicht möglich (z. B. keine Administratorrechte).
+
+Konnte eine Abfrage nicht ausgeführt werden oder fehlt eine erwartete Eigenschaft (andere SANsymphony-Version), meldet das Tool das im Bereich **Tool** und weist die betroffene Prüfung als „nicht prüfbar“ aus – statt sie stillschweigend als OK zu werten. Solche Befunde zählen nicht zur Punktzahl; die Zusammenfassung meldet dann „Ergebnis unvollständig“.
+
 ## Sicherheit und Datenschutz
 
 - **Rein lesend.** Das Tool nutzt ausschließlich `Get-*`-Cmdlets von DataCore und lesende Windows-Abfragen. Es ändert keine Konfiguration.
 - **Keine Daten verlassen den Server.** Keine Telemetrie, keine Internetverbindung, keine Uploads. Berichte landen nur dort, wo Sie sie speichern.
 - **Tiefenanalyse** (optional) startet `pktmon` nur, wenn kein anderer Mitschnitt und keine pktmon-Filter aktiv sind, und räumt danach auf.
 - **Ping-/MTU-Tests** senden einige ICMP-Pakete zwischen den eigenen Spiegel-IPs.
+- **Laufzeitmessung der Spiegelstrecke** baut je Spiegelpfad elf kurze TCP-Verbindungen zum iSCSI-Port 3260 des Partners auf und schließt sie sofort wieder – ohne iSCSI-Anmeldung.
 - Berichte enthalten Servernamen, IP-Adressen und Konfiguration – behandeln Sie sie wie Kundendaten.
 
 ## Voraussetzungen

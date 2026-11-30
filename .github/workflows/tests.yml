@@ -1,0 +1,39 @@
+name: Tests
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  pester:
+    # Windows PowerShell 5.1 wie auf den SANsymphony-Servern; DataCore-Cmdlets werden in den Tests nachgebildet
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pester 5 installieren
+        shell: powershell
+        run: |
+          Set-PSRepository PSGallery -InstallationPolicy Trusted
+          Install-Module Pester -MinimumVersion 5.5.0 -MaximumVersion 5.99.99 -Scope CurrentUser -Force -SkipPublisherCheck
+
+      - name: Tests ausführen
+        shell: powershell
+        run: |
+          Import-Module Pester -MinimumVersion 5.5.0
+          $c = New-PesterConfiguration
+          $c.Run.Path = 'tests'
+          $c.Run.Exit = $true
+          $c.Output.Verbosity = 'Detailed'
+          $c.TestResult.Enabled = $true
+          $c.TestResult.OutputPath = 'testergebnis.xml'
+          Invoke-Pester -Configuration $c
+
+      - name: Testergebnis sichern
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: testergebnis
+          path: testergebnis.xml

@@ -44,6 +44,8 @@ Invoke-SsyStep 'Betrieb' 'Meine Prüfung' {
 ```powershell
 # Syntax prüfen
 $e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('src\SsyDiagnose.ps1', [ref]$null, [ref]$e); $e
+# Tests (Pester 5; DataCore-Cmdlets werden nachgebildet, kein SANsymphony nötig) - laufen auch bei jedem Push in GitHub Actions
+Invoke-Pester -Path .\tests -Output Detailed
 # Oberfläche ohne SANsymphony
 .\src\SsyDiagnose.ps1 -Demo
 # Vorschaubilder neu erzeugen (unsichtbar gerendert, nur Demo-Daten)

@@ -1,0 +1,232 @@
+﻿#requires -Version 5.1
+<#
+    Pester-5-Tests für SANsymphony Diagnose. Laufen ohne SANsymphony (nachgebildete DataCore-Cmdlets, siehe FakeDataCore.ps1).
+    Lokal:  Invoke-Pester -Path .\tests -Output Detailed
+    Die Kernlogik ($CoreScript in src\SsyDiagnose.ps1) wird als dynamisches Modul geladen, damit alle Funktionen
+    denselben Zustand ($script:) teilen und die Tests ihn über "& $Core { … }" prüfen können.
+#>
+
+BeforeAll {
+    $script:Root = Split-Path $PSScriptRoot -Parent
+    $script:ScriptPath = Join-Path $script:Root 'src\SsyDiagnose.ps1'
+    $tokens = $null; $errs = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:ScriptPath, [ref]$tokens, [ref]$errs)
+    $script:ParseErrors = @($errs)
+    $assign = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$CoreScript' }, $false)
+    $script:CoreText = $assign.Right.Expression.Value
+    Get-Module SsyCore | Remove-Module -Force
+    $script:Core = New-Module -Name SsyCore -ScriptBlock ([scriptblock]::Create($script:CoreText + "`nExport-ModuleMember -Function *")) | Import-Module -PassThru -Force -DisableNameChecking
+    . (Join-Path $PSScriptRoot 'FakeDataCore.ps1')
+
+    function Invoke-SsyTool([string[]]$ToolArgs) {
+        # Startet das Tool wie ein Anwender in eigener Windows PowerShell; liefert Ausgabe und Exit-Code
+        $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script:ScriptPath @ToolArgs 2>&1 | Out-String
+        [pscustomobject]@{ Output = $out; ExitCode = $LASTEXITCODE }
+    }
+    # Prüfungen, die vom Rechner abhängen, auf dem der Test läuft - im Vergleich Live/Offline ausgeklammert
+    $script:LocalCategories = 'Windows', 'Netzwerk', 'Spiegelstrecke', 'Tool'
+}
+
+AfterAll {
+    Remove-SsyFakeDataCore
+    Get-Module SsyCore | Remove-Module -Force
+}
+
+Describe 'Skriptdatei' {
+    It 'hat keine Syntaxfehler' { $script:ParseErrors | Should -BeNullOrEmpty }
+    It 'enthält die Kernlogik' { $script:CoreText.Length | Should -BeGreaterThan 10000 }
+    It 'ist UTF-8 mit BOM (Umlaute in Windows PowerShell 5.1)' {
+        $b = [IO.File]::ReadAllBytes($script:ScriptPath)[0..2]
+        ($b -join ',') | Should -Be '239,187,191'
+    }
+}
+
+Describe 'Ping-Auswertung (sprachunabhängig)' {
+    It 'wertet <Name> aus' -TestCases @(
+        @{ Name = 'Deutsch'; Lines = @('Antwort von 10.0.1.2: Bytes=32 Zeit<1ms TTL=128', 'Antwort von 10.0.1.2: Bytes=32 Zeit=3ms TTL=128', 'Zeitüberschreitung der Anforderung.', 'Antwort von 10.0.1.2: Bytes=32 Zeit=1ms TTL=128', '    (25% Verlust),'); Count = 4; Replies = 3; Loss = 25; Max = 3 }
+        @{ Name = 'Englisch'; Lines = @('Reply from 10.0.1.2: bytes=32 time=12ms TTL=64', 'Reply from 10.0.1.2: bytes=32 time=10ms TTL=64'); Count = 2; Replies = 2; Loss = 0; Max = 12 }
+        @{ Name = 'Französisch'; Lines = @('Réponse de 10.0.1.2 : octets=32 temps<1ms TTL=128', "Délai d'attente de la demande dépassé."); Count = 2; Replies = 1; Loss = 50; Max = 0 }
+        @{ Name = 'Russisch'; Lines = @('Ответ от 10.0.1.2: число байт=32 время=2мс TTL=128', 'Ответ от 10.0.1.2: число байт=32 время=4мс TTL=128'); Count = 2; Replies = 2; Loss = 0; Max = 4 }
+    ) {
+        $r = ConvertFrom-SsyPingOutput -Lines $Lines -Count $Count
+        $r.Replies | Should -Be $Replies
+        $r.LossPct | Should -Be $Loss
+        $r.MaxMs | Should -Be $Max
+    }
+    It 'erkennt "Fragmentierung nötig" (MTU)' {
+        (ConvertFrom-SsyPingOutput -Lines @('Paket müsste fragmentiert werden, DF-Flag ist jedoch gesetzt.') -Count 1).FragmentNeeded | Should -BeTrue
+        (ConvertFrom-SsyPingOutput -Lines @('Packet needs to be fragmented but DF set.') -Count 1).FragmentNeeded | Should -BeTrue
+    }
+    It 'wertet "Zielhost nicht erreichbar" als Verlust' {
+        (ConvertFrom-SsyPingOutput -Lines @('Antwort von 10.0.1.254: Zielhost nicht erreichbar.') -Count 1).LossPct | Should -Be 100
+    }
+    It 'liest echte ping.exe-Ausgabe dieses Rechners' {
+        $r = ConvertFrom-SsyPingOutput -Lines @(& ping.exe -n 2 -w 1000 127.0.0.1) -Count 2
+        $r.Replies | Should -Be 2
+        $r.AvgMs | Should -Not -BeNullOrEmpty
+    }
+}
+
+Describe 'Netz-Hilfsfunktionen' {
+    It 'Portlisten: <L> enthält <P> = <E>' -TestCases @(
+        @{ L = @('3260'); P = 3260; E = $true }, @{ L = @('80,3260'); P = 3260; E = $true }, @{ L = @('3000-4000'); P = 3793; E = $true }
+        @{ L = @('Any'); P = 3260; E = $true }, @{ L = @('32600', 'RPC'); P = 3260; E = $false }
+    ) { Test-SsyPortInList $L $P | Should -Be $E }
+    It 'Subnetze' {
+        $a = Get-SsySubnet '10.20.1.11' 24
+        Test-SsyInSubnet '10.20.1.200' $a | Should -BeTrue
+        Test-SsyInSubnet '10.20.2.1' $a | Should -BeFalse
+        Test-SsySubnetOverlap (Get-SsySubnet '10.30.1.11' 16) (Get-SsySubnet '10.30.2.11' 16) | Should -BeTrue
+        Test-SsySubnetOverlap (Get-SsySubnet '10.30.1.11' 24) (Get-SsySubnet '10.30.2.11' 24) | Should -BeFalse
+    }
+}
+
+Describe 'Firewall-Auswertung' {
+    BeforeAll {
+        $mk = { param($id, $ports, $prog, $owner, $svc) @{ Rule = [pscustomobject]@{ InstanceID = $id; Owner = $owner }
+                Port = [pscustomobject]@{ InstanceID = $id; Protocol = 'TCP'; LocalPort = $ports }; App = [pscustomobject]@{ InstanceID = $id; Program = $prog; Package = $null }
+                Svc = [pscustomobject]@{ InstanceID = $id; Service = $svc } } }
+        $script:FwRules = @(
+            (& $mk 'r1' @('3260') 'Any' $null 'Any')                        # echte Freigabe 3260
+            (& $mk 'r2' @('Any') 'Any' 'S-1-5-18' 'Any')                    # App-/Benutzerregel - zählt nicht
+            (& $mk 'r3' @('Any') 'C:\Windows\svchost.exe' $null 'Any')      # Programmregel - zählt nicht
+            (& $mk 'r4' @('Any') 'Any' $null 'WinRM')                       # Dienstregel - zählt nicht
+        )
+        Mock -ModuleName SsyCore Get-NetFirewallRule { $script:FwRules | ForEach-Object { $_.Rule } }
+        Mock -ModuleName SsyCore Get-NetFirewallPortFilter { $script:FwRules | ForEach-Object { $_.Port } }
+        Mock -ModuleName SsyCore Get-NetFirewallApplicationFilter { $script:FwRules | ForEach-Object { $_.App } }
+        Mock -ModuleName SsyCore Get-NetFirewallServiceFilter { $script:FwRules | ForEach-Object { $_.Svc } }
+    }
+    It 'meldet nur den Port ohne wirksame Freigabe' { (@(Get-SsyFirewallGap -Ports 3260, 3793) -join ',') | Should -Be '3793' }
+    It 'zählt eine DataCore-Programmregel mit Port Any' {
+        $script:FwRules += (& $mk 'r5' @('Any') 'C:\Program Files\DataCore\SANsymphony\DcsExec.exe' $null 'Any')
+        (@(Get-SsyFirewallGap -Ports 3260, 3793) -join ',') | Should -Be ''
+    }
+}
+
+Describe 'Rohdaten-Umwandlung' {
+    It 'speichert Aufzählungswerte als Text und stellt Objekt-Texte wieder her' {
+        $ip = [System.Net.IPAddress]::Parse('10.20.1.12')
+        $obj = [pscustomobject]@{ State = [System.DayOfWeek]::Monday; Conn = @([pscustomobject]@{ Ip = $ip; Mode = [System.IO.FileAccess]::Read }); Size = [uint64]42 }
+        $plain = & $script:Core { param($o) ConvertTo-SsyRawValue $o } $obj
+        $f = Join-Path $TestDrive 'rt.clixml'; $plain | Export-Clixml $f -Depth 14; $back = Import-Clixml $f
+        & $script:Core { param($o) Restore-SsyRawText $o } $back
+        "$($back.State)" | Should -Be 'Monday'
+        "$($back.Conn[0].Ip)" | Should -Be '10.20.1.12'
+        "$($back.Conn[0].Mode)" | Should -Be 'Read'
+        $back.Size | Should -Be 42
+    }
+}
+
+Describe 'Bewertung' {
+    It 'zählt Tool-Befunde nicht zur Punktzahl, meldet aber "unvollständig"' {
+        $a = & $script:Core {
+            $script:Checks = New-Object System.Collections.Generic.List[object]; $script:PerfNarrative = ''
+            Add-SsyCheck 'Betrieb' 'X' 'o' 'OK' 'gut'
+            Add-SsyCheck 'Tool' 'Abfrage: Y' 'o' 'Info' 'gescheitert'
+            Get-SsyAssessment
+        }
+        $a.Grade | Should -Be 'Grün'
+        $a.Score | Should -Be 100
+        $a.ToolGaps | Should -Be 1
+        $a.Summary | Should -Match 'unvollständig'
+    }
+}
+
+Describe 'Vollständiger Lauf gegen nachgebildetes DataCore' {
+    BeforeAll {
+        Initialize-SsyFakeDataCore
+        $script:Res = & $script:Core { Invoke-SsyDiagnosis -Seconds 1 -ToolVersion 'test' }
+        $script:Find = { param($cat, $check, $obj) $script:Res.Checks | Where-Object { $_.Category -eq $cat -and $_.Check -eq $check -and ($null -eq $obj -or $_.Object -eq $obj) } }
+    }
+    It 'liefert ein Ergebnis mit Bewertung' { $script:Res.Assessment.Grade | Should -Be 'Rot' }
+    It 'hat keine gescheiterten DataCore-Abfragen und keine Datenmodell-Lücken' {
+        @($script:Res.Checks | Where-Object { $_.Category -eq 'Tool' -and $_.Check -match '^Abfrage|Datenmodell|Leistungszähler' }) | Should -BeNullOrEmpty
+    }
+    It 'erkennt Write-Through auf SDS-B als kritisch' { (& $script:Find 'Server & Cache' 'Schreib-Cache-Modus' 'SDS-B').Status | Should -Be 'Kritisch' }
+    It 'bewertet SDS-A (Write-Back) als OK' { (& $script:Find 'Server & Cache' 'Schreib-Cache-Modus' 'SDS-A').Status | Should -Be 'OK' }
+    It 'meldet den knappen Pool mit DataCore-Monitor' {
+        $c = & $script:Find 'Pools & Disks' 'Freie Kapazität' 'Pool1 on SDS-B'
+        $c.Status | Should -Be 'Warnung'
+        $c.Result | Should -Match 'DataCore-Monitor'
+    }
+    It 'meldet den Pool-Monitor nicht doppelt' { @(& $script:Find 'Monitore & Alarme' 'Available space' $null) | Should -BeNullOrEmpty }
+    It 'stuft den ungenutzten iSCSI-Initiator als Hinweis ein' { (& $script:Find 'Monitore & Alarme' 'Connection State' $null).Status | Should -Be 'Info' }
+    It 'erkennt den fehlenden Pfad von VD-2' {
+        (& $script:Find 'Host-Pfade' 'Aktive Pfade je vDisk' 'esx01 / VD-2').Status | Should -Be 'Warnung'
+        (& $script:Find 'Verfügbarkeit' 'Host erreicht beide Spiegelseiten' 'esx01 / VD-2').Status | Should -Be 'Warnung'
+        (& $script:Find 'Host-Pfade' 'Aktive Pfade je vDisk' 'esx01 / VD-1').Status | Should -Be 'OK'
+    }
+    It 'meldet "ein Pfad je Server" einmal je Host' { @(& $script:Find 'Host-Pfade' 'Pfade je Server' $null).Count | Should -Be 1 }
+    It 'erkennt den fehlenden Sicherungsordner' { (& $script:Find 'Betrieb' 'Konfigurationssicherung' 'SDS-B').Status | Should -Be 'Warnung' }
+    It 'misst Leistung (100 IOPS, 0,3 ms)' {
+        $s = $script:Res.Measurements | Where-Object { $_.Kind -eq 'Server' -and $_.Name -eq 'SDS-A' }
+        $s.FeIOPS | Should -Be 100
+        $s.FeLatMs | Should -Be 0.3
+    }
+    It 'berechnet die Warteschlange nach IOPS x Latenz und ignoriert den Rohzähler' {
+        $d = $script:Res.Measurements | Where-Object Kind -eq 'PhysicalDisk' | Select-Object -First 1
+        $d.QueueLen | Should -BeLessThan 1
+        $d.QueueCounterRaw | Should -Be 9000
+        @(& $script:Find 'Leistung' 'Disk-Warteschlange' $null) | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Rohdaten: Aufzeichnen und offline auswerten' {
+    BeforeAll {
+        Initialize-SsyFakeDataCore
+        $script:RawZip = Join-Path $TestDrive 'rohdaten.zip'
+        $script:Live = & $script:Core { param($p) $script:RawCmdTypes = 'Function'; try { Invoke-SsyDiagnosis -Seconds 1 -ToolVersion 'test' -ExportRaw $p } finally { $script:RawCmdTypes = 'Cmdlet' } } $script:RawZip
+        Remove-SsyFakeDataCore   # offline darf nichts mehr von den Nachbildungen benutzt werden
+        $script:Off = & $script:Core { param($p) Invoke-SsyDiagnosis -ToolVersion 'test' -ImportRaw $p } $script:RawZip
+        $script:Key = { param($c) "$($c.Category)|$($c.Check)|$($c.Object)|$($c.Status)|$($c.Result)" }
+    }
+    It 'schreibt eine Rohdaten-ZIP' { Test-Path $script:RawZip | Should -BeTrue }
+    It 'kennzeichnet die Offline-Auswertung' {
+        $script:Off.Time | Should -Match 'offline'
+        @($script:Off.Checks | Where-Object Check -eq 'Offline-Analyse').Count | Should -Be 1
+    }
+    It 'liefert offline dieselben DataCore-Befunde wie live' {
+        $sel = { param($r) @($r.Checks | Where-Object { $script:LocalCategories -notcontains $_.Category -and $_.Check -ne 'Uhrzeit synchron' } | ForEach-Object { & $script:Key $_ } | Sort-Object) }
+        $l = & $sel $script:Live; $o = & $sel $script:Off
+        $l.Count | Should -BeGreaterThan 10
+        Compare-Object $l $o | Should -BeNullOrEmpty
+    }
+    It 'liefert offline dieselben Messwerte' {
+        $j = { param($r) @($r.Measurements | Sort-Object Kind, Name | ForEach-Object { $_ | ConvertTo-Json -Compress }) }
+        Compare-Object (& $j $script:Live) (& $j $script:Off) | Should -BeNullOrEmpty
+    }
+    It 'räumt die Stellvertreter-Funktionen nach Aufzeichnung und Wiedergabe auf' {
+        & $script:Core { @(Get-ChildItem function: | Where-Object { $_.Name -like '*-Dcs*' -and $_.ScriptBlock.ToString() -match 'Get-SsyRawReplay|RawCmds' }) } | Should -BeNullOrEmpty
+    }
+    It 'übernimmt die aufgezeichnete Messdauer' { $script:Off.Seconds | Should -Be $script:Live.Seconds }
+    It 'lehnt Rohdaten im alten Format ab' {
+        $f = Join-Path $TestDrive 'alt'; New-Item -ItemType Directory $f | Out-Null
+        [pscustomobject]@{ Meta = [pscustomobject]@{ Format = 1; ToolVersion = 'alt'; CaptureTime = (Get-Date).ToString('o'); Commands = @() }; Entries = @() } | Export-Clixml (Join-Path $f 'rohdaten.clixml')
+        Compress-Archive -Path (Join-Path $f 'rohdaten.clixml') -DestinationPath (Join-Path $TestDrive 'alt.zip')
+        { & $script:Core { param($p) Import-SsyRawData $p } (Join-Path $TestDrive 'alt.zip') } | Should -Throw '*Vorabversion*'
+    }
+    It 'wertet die Rohdaten auch über die Kommandozeile aus (Exit-Code nach Ampel)' {
+        $json = Join-Path $TestDrive 'offline.json'
+        $r = Invoke-SsyTool @('-ImportRaw', $script:RawZip, '-JsonPath', $json)
+        $r.ExitCode | Should -Be 2 -Because $r.Output
+        (Get-Content $json -Raw -Encoding UTF8 | ConvertFrom-Json).Assessment.Grade | Should -Be 'Rot'
+    }
+}
+
+Describe 'Kommandozeile' {
+    It 'Demo-Modus ohne Oberfläche schreibt einen JSON-Bericht' {
+        $json = Join-Path $TestDrive 'demo.json'
+        $r = Invoke-SsyTool @('-Demo', '-NoGui', '-JsonPath', $json)
+        $r.Output | Should -Match 'Gesamtbewertung'
+        (Get-Content $json -Raw -Encoding UTF8 | ConvertFrom-Json).Assessment.Grade | Should -Not -BeNullOrEmpty
+    }
+    It 'endet ohne SANsymphony mit Exit-Code 3' {
+        $r = Invoke-SsyTool @('-NoGui', '-SkipPerformance')
+        $r.ExitCode | Should -Be 3 -Because $r.Output
+    }
+    It 'baut die Oberfläche ohne Fehler auf' {
+        $r = Invoke-SsyTool @('-BuildFormOnly')
+        $r.Output | Should -Match 'Oberfläche aufgebaut'
+    }
+}

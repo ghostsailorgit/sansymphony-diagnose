@@ -144,6 +144,7 @@ function Test-SsyTcpPort([string]$HostName, [int]$Port, [int]$TimeoutMs = 2000) 
 $script:Raw = $null        # @{ Mode = 'Record'|'Replay'; Meta; Calls = @{ key = Liste }; Pos = @{ key = n } }
 $script:RawPhase = 'Check' # Check | Snap1 | Snap2 - trennt die zwei Leistungs-Schnappschüsse von den Prüfungen
 $script:RawCmds = @{}
+$script:RawCmdTypes = 'Cmdlet'   # Tests setzen 'Function', um nachgebildete DataCore-Cmdlets aufzuzeichnen
 $script:RefTime = $null    # offline: Zeitpunkt der Aufzeichnung (für Alter von Lizenz, Alarmen, Snapshots)
 
 function Get-SsyNow { if ($script:RefTime) { $script:RefTime } else { Get-Date } }
@@ -196,7 +197,7 @@ function Import-SsyCmdlets {
 }
 
 function Enable-SsyRawRecording([int]$Seconds, [bool]$SkipPerformance, [string]$ToolVersion) {
-    $cmds = @(Get-Command -CommandType Cmdlet -Name 'Get-Dcs*', 'Connect-DcsServer', 'Disconnect-DcsServer' -ErrorAction SilentlyContinue)
+    $cmds = @(Get-Command -CommandType $script:RawCmdTypes -Name 'Get-Dcs*', 'Connect-DcsServer', 'Disconnect-DcsServer' -ErrorAction SilentlyContinue)
     if (-not $cmds.Count) { throw 'Aufzeichnung nicht möglich: keine DataCore-Cmdlets geladen.' }
     $script:Raw = @{ Mode = 'Record'; Calls = @{}; Pos = @{}
         Meta = [ordered]@{ Format = 2; ToolVersion = $ToolVersion; Computer = $env:COMPUTERNAME; CaptureTime = (Get-Date).ToString('o'); LocalServerId = ''
@@ -242,6 +243,14 @@ function Import-SsyRawData([string]$Path) {
     foreach ($n in @($data.Meta.Commands)) {
         Set-Item -Path "function:script:$n" -Value ([scriptblock]::Create("Get-SsyRawReplay '$n' `$args"))
     }
+}
+
+# Entfernt die Stellvertreter-Funktionen nach einem Lauf, damit ein späterer Lauf in derselben Sitzung wieder die echten Cmdlets nutzt
+function Remove-SsyRawFunctions {
+    if (-not $script:Raw) { return }
+    $names = if ($script:Raw.Mode -eq 'Replay') { @($script:Raw.Meta.Commands) } else { @($script:RawCmds.Keys) }
+    foreach ($n in $names) { Remove-Item -Path "function:script:$n" -ErrorAction SilentlyContinue }
+    $script:RawCmds = @{}
 }
 
 function Get-SsyRawReplay([string]$Name, $A) {
@@ -1301,7 +1310,7 @@ function Invoke-SsyDiagnosis([int]$Seconds = 30, [switch]$SkipPerformance, [swit
     try {
         if ($ImportRaw) {
             Write-SsyProgress 2 'Lade Rohdaten für die Offline-Analyse …'; Import-SsyRawData $ImportRaw
-            $m0 = $script:Raw.Meta; $SkipPerformance = ([int]$m0.Seconds -eq 0); $Seconds = [math]::Max(10, [int]$m0.Seconds); $DeepAnalysis = $false
+            $m0 = $script:Raw.Meta; $SkipPerformance = ([int]$m0.Seconds -eq 0); $Seconds = [int]$m0.Seconds; $DeepAnalysis = $false
         } elseif ($ExportRaw) {
             Write-SsyProgress 1 'Lade DataCore-Cmdlets und starte Aufzeichnung …'; Import-SsyCmdlets; Enable-SsyRawRecording -Seconds $Seconds -SkipPerformance:$SkipPerformance -ToolVersion $ToolVersion
         }
@@ -1345,6 +1354,7 @@ function Invoke-SsyDiagnosis([int]$Seconds = 30, [switch]$SkipPerformance, [swit
     } catch { if ($sync) { $sync.Error = "$($_.Exception.Message)" }; throw }
     finally {
         if ($script:Conn) { try { Disconnect-DcsServer -Connection $script:Conn | Out-Null } catch {}; $script:Conn = $null }
+        Remove-SsyRawFunctions
         if ($sync) { $sync.Done = $true }
     }
 }

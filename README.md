@@ -51,7 +51,7 @@ Rund 100 Prüfergebnisse in 13 Bereichen, jeweils mit Status (Kritisch / Warnung
 | Bereich | Prüfungen (Auszug) |
 |---|---|
 | **Verfügbarkeit** | Serverstatus, Wartungsmodus, Witness, nicht gespiegelte vDisks, Host erreicht beide Spiegelseiten |
-| **Lizenz & Software** | Compliance, Lizenzablauf, Lizenz-Alarme, Kapazität, gleicher PSP-Stand auf allen Servern |
+| **Lizenz & Software** | Compliance, Lizenzablauf, Lizenz-Alarme, Kapazität, gleicher PSP-Stand auf allen Servern, optional Mindest-PSP |
 | **Server & Cache** | Write-Back-Cache, Stromversorgung/USV, freier RAM, Cache-Größe, Protokollierung |
 | **Pools & Disks** | Pool-Status und -Modus, freie Kapazität, Überbuchung, Pool-Disk-Status, Tiers, S.M.A.R.T., ungenutzte Disks |
 | **vDisks & Spiegel** | vDisk-Status, Write-Through, Zuordnung, Datenstand je Spiegelseite, Resync, Spiegelbeziehungen |
@@ -59,10 +59,10 @@ Rund 100 Prüfergebnisse in 13 Bereichen, jeweils mit Status (Kritisch / Warnung
 | **Replikation & Schutz** | Status, Rückstand, Puffer und Pufferordner, Initialisierung, DR-Testmodus, Snapshots, CDP, Rollbacks |
 | **Monitore & Alarme** | alle auffälligen DataCore-Monitore, häufigste Alarme der letzten 24 h, unbestätigte Alarme |
 | **Betrieb** | Konfiguration synchron, Uhrzeit der Server, Alter der Konfigurationssicherung, E-Mail/Syslog-Alarmierung |
-| **Windows** | Dienste, Energiesparplan, CPU inkl. Poller-Reservierung, Patchstand, Ereignisprotokoll (Speicher/Netz), Virenschutz-Ausnahmen, Firewall |
-| **Netzwerk** | NIC-Typ (E1000 vs. VMXNET3), getrennte Subnetze je Pfad, MTU, Delayed ACK, Energiesparen der Karte, RSS, Gateway/DNS auf iSCSI-Karten, Port 3793 zu Partnern |
-| **Spiegelstrecke** | Sessions im passenden Subnetz, Pfadtrennung, Laufzeit, Paketverlust, MTU Ende-zu-Ende, iSCSI-Digest, optional **Tiefenanalyse** per Paketmitschnitt |
-| **Leistung** | Host-Antwortzeit mit Ursachenkette, Spiegel-, Pool- und Disk-Latenz, Warteschlangen, Cache-Treffer, Pool-Asymmetrie, Port-Fehler, Replikationsdurchsatz |
+| **Windows** | Dienste, Energiesparplan, CPU inkl. Poller-Reservierung, Patchstand, Zeitquelle, Ballooning/Swapping bei VMware-VMs, Ereignisprotokoll (Speicher/Netz), Virenschutz-Ausnahmen, Firewall |
+| **Netzwerk** | FC-Ports ohne Link, NIC-Typ (E1000 vs. VMXNET3), getrennte Subnetze je Pfad, MTU, Delayed ACK, Energiesparen der Karte, RSS, Gateway/DNS auf iSCSI-Karten, Port 3793 zu Partnern |
+| **Spiegelstrecke** | redundante Spiegelpfade zwischen je zwei Servern (FC und iSCSI), Sessions im passenden Subnetz, Pfadtrennung, Laufzeit, Paketverlust, MTU Ende-zu-Ende, iSCSI-Digest, optional **Tiefenanalyse** per Paketmitschnitt |
+| **Leistung** | Host-Antwortzeit mit Ursachenkette, Latenzspitzen in 5-s-Intervallen, meistbelastete vDisks, Spiegel-, Pool- und Disk-Latenz, Warteschlangen, Cache-Treffer, Pool-Asymmetrie, Port-Fehler, Replikationsdurchsatz |
 
 Die vollständige Liste steht in [`src/LIESMICH.txt`](src/LIESMICH.txt).
 
@@ -99,6 +99,31 @@ Weitere Funktionen: Ampel mit Punktzahl, Kacheln je Bereich (Klick filtert), Ges
 | `-Demo` | Beispieldaten, kein SANsymphony nötig |
 | `-ExportRaw datei.zip` | Rohdaten des Laufs für die Offline-Analyse speichern |
 | `-ImportRaw datei.zip` | gespeicherte Rohdaten offline auswerten (kein SANsymphony, keine Adminrechte nötig) |
+| `-ConfigPath datei.json` | Schwellwerte und Ausnahmeliste (Standard: `SsyDiagnose.config.json` neben dem Skript) |
+| `-MergeReports a.json,b.json` | Gruppenbericht aus den JSON-Berichten aller Server einer Gruppe |
+
+### Konfiguration und Ausnahmeliste
+
+Schwellwerte lassen sich je Kunde anpassen, bekannte und bewusst akzeptierte Befunde per Ausnahmeliste ausblenden. Die Datei `SsyDiagnose.config.json` neben dem Skript wird automatisch geladen; Vorlage: [`src/SsyDiagnose.config.example.json`](src/SsyDiagnose.config.example.json).
+
+```json
+{
+  "Schwellwerte": { "PoolFreeWarnPct": 25, "SampleSec": 5, "MinPsp": 18 },
+  "Ausnahmen": [ { "Pruefung": "Delayed ACK", "Objekt": "*", "Grund": "vom Kunden so gewünscht", "Bis": "2027-06-30" } ]
+}
+```
+
+Akzeptierte Befunde stehen als **OK** im Bericht – mit ursprünglichem Status und Grund. Abgelaufene Ausnahmen (`Bis`) greifen nicht mehr und werden gemeldet, damit eine Ausnahme kein Problem auf Dauer versteckt. Fehler in der Datei erscheinen im Bereich **Tool**.
+
+### Gruppenbericht
+
+Netzwerk-, Windows- und Spiegelstrecken-Prüfungen gelten für den Server, auf dem das Tool läuft. Für ein Gesamtbild das Tool auf jedem Server der Gruppe ausführen (JSON speichern) und zusammenführen:
+
+```powershell
+.\SsyDiagnose.ps1 -MergeReports C:\Temp\sds1.json,C:\Temp\sds2.json -ReportPath C:\Temp\gruppe.html
+```
+
+Gruppenweite Befunde erscheinen einmal (bei Abweichung der schlechtere), serverlokale mit dem Servernamen.
 
 ### Offline-Analyse
 

@@ -43,6 +43,17 @@ Ohne Oberfläche
   Weitere Schalter: -SkipPerformance  -DeepAnalysis  -CompareWith C:\Temp\alt.json
                     -ExportRaw C:\Temp\rohdaten.zip   (Rohdaten für die Offline-Analyse speichern)
                     -ImportRaw C:\Temp\rohdaten.zip   (offline auswerten; ohne SANsymphony/Adminrechte)
+                    -ConfigPath C:\Temp\kunde.json    (Schwellwerte und Ausnahmeliste; Standard:
+                                                       SsyDiagnose.config.json neben dem Skript)
+                    -MergeReports a.json,b.json       (Gruppenbericht aus den Berichten aller Server)
+
+Konfiguration und Ausnahmen
+---------------------------
+Vorlage: SsyDiagnose.config.example.json -> als SsyDiagnose.config.json neben das Skript legen.
+- "Schwellwerte": überschreibt Grenzwerte (z. B. PoolFreeWarnPct, FeWarnMs, SampleSec, MinPsp).
+- "Ausnahmen": bewusst akzeptierte Befunde (Pruefung, optional Bereich/Objekt mit *, Grund, Bis).
+  Akzeptierte Befunde stehen als OK mit ursprünglichem Status und Grund im Bericht; nach "Bis"
+  werden sie wieder gewertet.
   Exit-Code: 0 = Grün, 1 = Gelb, 2 = Rot, 3 = Diagnose nicht möglich (z. B. keine Adminrechte)
 
 Bereiche und Prüfungen
@@ -93,6 +104,10 @@ Neu in 1.1.0 (Details: CHANGELOG im Repository)
 - Genauere Firewall- und Virenschutz-Prüfung.
 - Ohne Oberfläche: Exit-Code 0 = Grün, 1 = Gelb, 2 = Rot, 3 = Diagnose nicht möglich.
 - Rohdaten speichern und offline auswerten (siehe oben).
+- Konfigurationsdatei mit Schwellwerten und Ausnahmeliste; HTML-Bericht filterbar.
+- Leistung in 5-s-Teilintervallen: Spitzenwerte (*Max) und Warnung bei Latenzspitzen; meistbelastete vDisks.
+- Spiegelpfade zwischen den Servern (FC und iSCSI), FC-Ports ohne Link, Zeitquelle, VM-Ballooning,
+  optional Mindest-PSP, Gruppenbericht aus mehreren Server-Berichten.
 
 Demo ohne SANsymphony (Beispieldaten, keine Adminrechte nötig):
   powershell -ExecutionPolicy Bypass -File SsyDiagnose.ps1 -Demo

@@ -101,7 +101,7 @@ function Import-SsyConfig([string]$Path) {
             if (-not $e) { continue }
             if (-not "$($e.Pruefung)" -or -not "$($e.Grund)") { $bad++; continue }
             $bis = $null; if ("$($e.Bis)") { try { $bis = [datetime]::ParseExact("$($e.Bis)", 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture) } catch { $bad++; continue } }
-            [pscustomobject]@{ Check = "$($e.Pruefung)"; Category = "$($e.Bereich)"; Object = $(if ("$($e.Objekt)") { "$($e.Objekt)" } else { '*' }); Reason = "$($e.Grund)"; Until = $bis; Used = $false }
+            [pscustomobject]@{ Check = "$($e.Pruefung)"; Category = "$($e.Bereich)"; Object = $(if ("$($e.Objekt)") { "$($e.Objekt)" } else { '*' }); Reason = "$($e.Grund)"; Until = $bis; Used = $false; Expired = $false }
         })
     if ($bad) { Add-SsyCheck 'Tool' 'Ausnahmeliste' (Split-Path $Path -Leaf) 'Info' "$bad Ausnahme(n) unvollständig oder mit ungültigem Datum ignoriert" 'Jede Ausnahme braucht "Pruefung" und "Grund"; "Bis" im Format JJJJ-MM-TT' }
     Write-SsyLog "Konfiguration geladen: $Path ($(@($script:Exceptions).Count) Ausnahme(n))"
@@ -115,14 +115,14 @@ function Set-SsyExceptions {
         if ($c.Rank -lt 1 -or $c.Category -eq 'Tool') { continue }
         foreach ($e in $script:Exceptions) {
             if ($c.Check -notlike $e.Check -or "$($c.Object)" -notlike $e.Object -or ($e.Category -and $c.Category -notlike $e.Category)) { continue }
-            if ($e.Until -and $e.Until.Date -lt $now.Date) { $e.Used = 'abgelaufen'; continue }
+            if ($e.Until -and $e.Until.Date -lt $now.Date) { $e.Expired = $true; continue }
             $c.Accepted = "$($c.Status): $($e.Reason)$(if ($e.Until) { " (bis $($e.Until.ToString('dd.MM.yyyy')))" })"
             $c.Result = "[akzeptiert, war $($c.Status)] $($c.Result) - Grund: $($e.Reason)"
             $c.Status = 'OK'; $c.Rank = 0; $e.Used = $true
             break
         }
     }
-    foreach ($e in @($script:Exceptions | Where-Object { $_.Used -eq 'abgelaufen' })) {
+    foreach ($e in @($script:Exceptions | Where-Object { $_.Expired -eq $true })) {   # eigenes Feld: "$true -eq 'text'" wäre in PowerShell wahr
         Add-SsyCheck 'Betrieb' 'Ausnahme abgelaufen' $e.Check 'Info' "Ausnahme für '$($e.Check)' ($($e.Object)) ist am $($e.Until.ToString('dd.MM.yyyy')) abgelaufen - der Befund wird wieder gewertet" 'Befund beheben oder Ausnahme bewusst verlängern'
     }
 }

@@ -12,6 +12,16 @@ Schwerpunkt: keine stillen Lücken mehr – was nicht geprüft werden konnte, wi
 - Konsolenmodus: Prüfung auf Administratorrechte und Exit-Codes (0 Grün, 1 Gelb, 2 Rot, 3 Diagnose nicht möglich).
 - **Offline-Analyse**: „Rohdaten speichern“ bzw. `-ExportRaw datei.zip` zeichnet alle Antworten der DataCore-Cmdlets eines Laufs auf (inkl. Leistungszähler und Fehler); „Offline-Analyse …“ bzw. `-ImportRaw datei.zip` wertet sie auf einem beliebigen Rechner erneut aus – ohne SANsymphony und ohne Administratorrechte, auch mit neuerer Tool-Version. Prüfungen, die den Server selbst brauchen (Windows, Netzwerk, Spiegelstrecke, Uhrzeit), entfallen offline und werden im Bereich „Tool“ genannt; Altersprüfungen beziehen sich auf den Aufzeichnungszeitpunkt. Die Antworten werden beim Aufzeichnen in neutrale Daten umgewandelt (Aufzählungswerte als Text, Objekte mit ihrer Textdarstellung) – `Export-Clixml` allein speichert DataCore-Statuswerte als Zahlen, offline wurde daraus im ersten Test ein roter Bericht mit 55 kritischen Befunden.
 - Oberfläche: Schalter „Rohdaten speichern“ und Schaltfläche „Offline-Analyse …“; „Tiefenanalyse“ kürzer beschriftet (Details im Tooltip).
+- **Konfigurationsdatei** (`-ConfigPath` bzw. `SsyDiagnose.config.json` neben dem Skript): Schwellwerte je Kunde und **Ausnahmeliste** (Prüfung/Bereich/Objekt mit Platzhaltern, Grund, optional Ablaufdatum). Akzeptierte Befunde stehen als OK mit ursprünglichem Status und Grund im Bericht; abgelaufene Ausnahmen greifen nicht mehr und werden gemeldet. Vorlage `src/SsyDiagnose.config.example.json`.
+- **HTML-Bericht filterbar** nach Status, Bereich und Volltext; Klick auf eine Kachel zeigt deren Befunde.
+- **Leistung mit Spitzenwerten**: Messung in Teilintervallen (Standard 5 s, `SampleSec`); je Objekt Mittelwert und Spitze (`*Max`, nur aus Intervallen mit Last). Warnung „Latenzspitzen“, wenn das Mittel unauffällig ist, einzelne Intervalle aber über der kritischen Grenze liegen. Zusammenfassung nennt die meistbelasteten vDisks und die höchsten Schreiblatenzen; Messwert-Tabellen nach Last sortiert.
+- **Spiegelpfade zwischen Servern** aus den DataCore-Port-Verbindungen – für FC und iSCSI, auch offline: kein verbundener Pfad kritisch, nur einer Warnung, getrennte Pfade einzeln. Server-FC-Ports mit Rolle Frontend/Mirror ohne Link werden gemeldet.
+- Windows: **Zeitquelle** (`w32tm`; keine externe Quelle = Warnung, Hypervisor = Hinweis) und **Ballooning/Swapping** bei VMware-VMs.
+- Optionaler **Mindest-PSP** (`MinPsp` in der Konfiguration; standardmäßig aus, keine fest eingebaute Supportliste).
+- **Gruppenbericht** `-MergeReports a.json,b.json`: führt die Berichte aller Server einer Gruppe zusammen – gruppenweite Befunde einmal (schlechterer Status), serverlokale mit Servernamen.
+
+### Intern
+- **Tests** (Pester 5) mit nachgebildeter DataCore-Umgebung: vollständiger Lauf mit Erwartung je eingebautem Fehler, Aufzeichnen und Offline-Auswertung (Befunde und Messwerte identisch), Konfiguration, Spitzenwerte, Gruppenbericht, Kommandozeile. Laufen bei jedem Push in GitHub Actions (Windows PowerShell 5.1).
 - Virenschutz: Erkennung eines anderen Virenschutzes bzw. Defender im Passivmodus; Prozess-Ausnahmen werden angezeigt.
 
 ### Geändert

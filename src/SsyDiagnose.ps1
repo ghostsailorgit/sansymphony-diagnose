@@ -16,6 +16,7 @@
       .\SsyDiagnose.ps1 -NoGui -CompareWith C:\Temp\alt.json -DeepAnalysis
     Demo ohne SANsymphony (Beispieldaten, z. B. zum Kennenlernen oder für Schulungen):
       .\SsyDiagnose.ps1 -Demo
+    Sprache: -Language de|en (Standard: Windows-Sprache; Deutsch nur bei deutschem Windows).
     Exit-Code ohne Oberfläche: 0 = Grün, 1 = Gelb, 2 = Rot, 3 = Diagnose nicht möglich.
 #>
 [CmdletBinding()]
@@ -33,17 +34,30 @@ param(
     [string]$ImportRaw,
     [string]$ConfigPath,
     [string[]]$MergeReports,
+    [ValidateSet('de', 'en')][string]$Language,
     [switch]$BuildFormOnly
 )
 
-$ToolVersion = '1.1.0'
+$ToolVersion = '1.2.0'
 # Konfiguration (Schwellwerte, Ausnahmeliste): -ConfigPath oder SsyDiagnose.config.json neben dem Skript
 if (-not $ConfigPath -and $PSScriptRoot) { $cfgDefault = Join-Path $PSScriptRoot 'SsyDiagnose.config.json'; if (Test-Path $cfgDefault) { $ConfigPath = $cfgDefault } }
+# Anzeigesprache (de/en): -Language, sonst "Sprache" bzw. "Language" in der Konfigurationsdatei, sonst die Windows-Sprache
+# (deutsches Windows -> Deutsch, sonst Englisch). Interne Schlüssel (Status, Bereich, Prüfung, Ampel) bleiben immer deutsch,
+# damit Ausnahmelisten, Vergleiche mit älteren Berichten und JSON-Auswertungen unabhängig von der Anzeigesprache funktionieren.
+$script:Lang = $Language
+if (-not $script:Lang -and $ConfigPath -and (Test-Path $ConfigPath)) {
+    try { $lc = Get-Content -Path $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json; $script:Lang = "$($lc.Sprache)$($lc.Language)".Trim().ToLower() } catch {}
+}
+if ($script:Lang -notin 'de', 'en') { $script:Lang = if ([Globalization.CultureInfo]::InstalledUICulture.TwoLetterISOLanguageName -eq 'de') { 'de' } else { 'en' } }
 
 # ============================================================================
 #  Kernlogik (läuft in der Oberfläche in einem Hintergrund-Runspace)
 # ============================================================================
 $CoreScript = @'
+# Anzeigesprache 'de' oder 'en' - setzt der Aufrufer vor dem Laden; ohne Vorgabe Deutsch (z. B. in den Tests)
+if ($script:Lang -notin 'de', 'en') { $script:Lang = 'de' }
+# Text in der Anzeigesprache: beide Fassungen stehen direkt an der Stelle, an der der Text entsteht
+function L([string]$de, [string]$en) { if ($script:Lang -eq 'en') { $en } else { $de } }
 $script:T = @{
     MinIops = 5; FeWarnMs = 10; FeCritMs = 20; MirrorWarnMs = 5; MirrorCritMs = 15
     PoolWarnMs = 20; PoolCritMs = 50; DiskWarnMs = 20; DiskCritMs = 50; PortWarnMs = 10
@@ -57,6 +71,81 @@ $script:TDefault = $script:T.Clone()   # je Lauf wieder auf Standard, bevor eine
 $script:Exceptions = @()
 $script:Categories = @('Verfügbarkeit', 'Lizenz & Software', 'Server & Cache', 'Pools & Disks', 'vDisks & Spiegel', 'Host-Pfade',
     'Replikation & Schutz', 'Monitore & Alarme', 'Betrieb', 'Windows', 'Netzwerk', 'Spiegelstrecke', 'Leistung', 'Tool')
+# Anzeigenamen der internen (deutschen) Schlüssel: Bereiche, Status, Ampel, Prüfungen, Abfragen und Spalten des Bestands.
+# Nur für die Anzeige - Daten, Ausnahmen und JSON behalten die Schlüssel.
+$script:LabelEn = @{
+    'Verfügbarkeit' = 'Availability'; 'Lizenz & Software' = 'License & Software'; 'vDisks & Spiegel' = 'vDisks & Mirrors'; 'Host-Pfade' = 'Host Paths'
+    'Replikation & Schutz' = 'Replication & Protection'; 'Monitore & Alarme' = 'Monitors & Alerts'; 'Betrieb' = 'Operations'; 'Netzwerk' = 'Network'
+    'Spiegelstrecke' = 'Mirror Link'; 'Leistung' = 'Performance'
+    'Kritisch' = 'Critical'; 'Warnung' = 'Warning'; 'Rot' = 'Red'; 'Gelb' = 'Yellow'; 'Grün' = 'Green'
+    'Aktive Pfade je vDisk' = 'Active paths per vDisk'; 'Alarme' = 'Alerts'; 'Alarmierung (E-Mail/Syslog)' = 'Alerting (e-mail/syslog)'; 'Alte Snapshots' = 'Old snapshots'
+    'An Host ausgeliefert' = 'Served to host'; 'Antwortzeit für Hosts' = 'Response time for hosts'; 'Anwendungsprotokoll 24 h (DataCore)' = 'Application log 24 h (DataCore)'
+    'Anzahl Server' = 'Number of servers'; 'Auslagerungsdatei' = 'Page file'; 'Ausnahme abgelaufen' = 'Exception expired'; 'Ausnahmeliste' = 'Exception list'
+    'Ausstehender Neustart' = 'Pending reboot'; 'Bandbreite Spiegelnetz' = 'Mirror network bandwidth'; 'Benachrichtigung' = 'Notification'
+    'CPU-Auslastung' = 'CPU load'; 'CPU-Ausstattung' = 'CPU resources'; 'Cache-Destage-Latenz' = 'Cache destage latency'; 'Cache-Größe' = 'Cache size'
+    'DNS-Registrierung' = 'DNS registration'; 'DR-Testmodus' = 'DR test mode'; 'DataCore-Monitore' = 'DataCore monitors'
+    'DataCore-Verwaltungsport 3793' = 'DataCore management port 3793'; 'Datenmodell' = 'Data model'; 'Datenstand Spiegelseite' = 'Mirror side data status'
+    'Dienste' = 'Services'; 'Disk vorhanden' = 'Disk present'; 'Disk-Latenz' = 'Disk latency'; 'Disk-Status' = 'Disk status'; 'Disk-Warteschlange' = 'Disk queue'
+    'Disks im Pool' = 'Disks in pool'; 'Energieoptionen' = 'Power options'; 'Energiesparen der Karte' = 'NIC power saving'; 'Energiesparplan' = 'Power plan'
+    'Ereignisprotokoll' = 'Event log'; 'Erreichbarkeit/Paketverlust' = 'Reachability/packet loss'; 'FC-Port ohne Link' = 'FC port without link'
+    'Fehlschlagende Anmeldeversuche' = 'Failing login attempts'; 'Freie Kapazität' = 'Free capacity'; 'Freier Arbeitsspeicher' = 'Free memory'
+    'Freier Platz C:' = 'Free space C:'; 'Gateway auf iSCSI-Karte' = 'Gateway on iSCSI NIC'; 'Getrennte Subnetze je Pfad' = 'Separate subnet per path'
+    'Gleicher Versionsstand' = 'Same version'; 'Gleichmäßige Pools' = 'Balanced pools'; 'Gruppenbericht' = 'Group report'; 'Gruppenstatus' = 'Group status'
+    'Host erreicht beide Spiegelseiten' = 'Host reaches both mirror sides'; 'Host im Wartungsmodus' = 'Host in maintenance mode'
+    'Host-Verbindung (vCenter)' = 'Host connection (vCenter)'; 'Initiator-IPs des Hosts' = 'Host initiator IPs'; 'Konfiguration synchron' = 'Configuration in sync'
+    'Konfigurationsdatei' = 'Configuration file'; 'Konfigurationssicherung' = 'Configuration backup'; 'Latenzspitzen Spiegel' = 'Mirror latency peaks'
+    'Latenzspitzen für Hosts' = 'Latency peaks for hosts'; 'Laufzeit seit Neustart' = 'Uptime since reboot'; 'Leistungszähler' = 'Performance counters'
+    'Letztes Windows-Update' = 'Last Windows update'; 'Link-Status' = 'Link status'; 'Lizenz-Alarme' = 'License alerts'; 'Lizenz-Compliance' = 'License compliance'
+    'Lizenzablauf' = 'License expiry'; 'Lizenzkapazität' = 'License capacity'; 'Lizenztyp' = 'License type'; 'Logical-Disk-Fehler' = 'Logical disk failure'
+    'Lokaler Server' = 'Local server'; 'MTU Ende-zu-Ende' = 'MTU end-to-end'; 'Manuelle Wiederherstellung' = 'Manual recovery'
+    'Messung aussagekräftig' = 'Measurement meaningful'; 'Mindest-PSP' = 'Minimum PSP'; 'Monitore' = 'Monitors'; 'Namensauflösung Partner' = 'Partner name resolution'
+    'Netzlaufzeit' = 'Network latency'; 'Netzwerkkarten-Typ' = 'NIC type'; 'Offene Rollbacks' = 'Open rollbacks'; 'Offline-Analyse' = 'Offline analysis'
+    'Pfade je Server' = 'Paths per server'; 'Pfadtrennung Spiegel-Sessions' = 'Mirror session path separation'; 'Physische Disks' = 'Physical disks'
+    'Plattform' = 'Platform'; 'Poller-Last' = 'Poller load'; 'Pool-Backend-Latenz' = 'Pool backend latency'; 'Pool-Disk-Status' = 'Pool disk status'
+    'Pool-Modus' = 'Pool mode'; 'Pool-Status' = 'Pool status'; 'Port überlastet' = 'Port overloaded'; 'Port-Antwortzeit' = 'Port response time'
+    'Port-Fehler' = 'Port errors'; 'Port-Status' = 'Port status'; 'Portal-IP vorhanden' = 'Portal IP present'; 'Protokollierung' = 'Logging'
+    'Replikation' = 'Replication'; 'Replikation eingerichtet' = 'Replication configured'; 'Replikations-Backend' = 'Replication backend'
+    'Replikationspuffer' = 'Replication buffer'; 'Replikationspuffer-Ordner' = 'Replication buffer folder'; 'Replikationsrückstand' = 'Replication lag'
+    'Replikationsstatus' = 'Replication status'; 'Schreib-Cache-Modus' = 'Write cache mode'; 'Schreib-Cache-Trefferquote' = 'Write cache hit rate'
+    'Server-Lizenz' = 'Server license'; 'Server-Ports' = 'Server ports'; 'Servergruppe' = 'Server group'; 'Serverstatus' = 'Server status'
+    'Sessions im passenden Subnetz' = 'Sessions in matching subnet'; 'Sicherheit' = 'Security'; 'Snapshot-Alter' = 'Snapshot age'; 'Speicher der VM' = 'VM memory'
+    'Spiegel-/Replikationssession verbunden' = 'Mirror/replication session connected'; 'Spiegel-Resynchronisation' = 'Mirror resynchronization'
+    'Spiegel-Schreiblatenz' = 'Mirror write latency'; 'Spiegelkarte in Benutzung' = 'Mirror NIC in use'; 'Spiegelpfad getrennt' = 'Mirror path disconnected'
+    'Spiegelpfade' = 'Mirror paths'; 'Spiegelpfade zwischen Servern' = 'Mirror paths between servers'; 'Spiegelseite vorhanden' = 'Mirror side present'
+    'Spiegelung' = 'Mirroring'; 'Spiegelzugriff' = 'Mirror access'; 'Spiegelzustand' = 'Mirror state'; 'Stromversorgung' = 'Power supply'
+    'Systemprotokoll 24 h (Speicher/Netz)' = 'System log 24 h (storage/network)'; 'Telemetrie/Support-Verbindung' = 'Telemetry/support connection'
+    'Tiefenanalyse' = 'Deep analysis'; 'Tiefenanalyse (Paketmitschnitt)' = 'Deep analysis (packet capture)'; 'Uhrzeit synchron' = 'Clock in sync'
+    'Unbestätigte Alarme' = 'Unacknowledged alerts'; 'Ungenutzte Disk' = 'Unused disk'; 'Verbindung zu Partnerservern' = 'Connection to partner servers'
+    'Verworfene Pakete' = 'Discarded packets'; 'Virenschutz-Ausnahmen' = 'Antivirus exclusions'; 'Virtuelle Disks' = 'Virtual disks'
+    'Wartende Spiegel-Schreibvorgänge' = 'Pending mirror writes'; 'Wartungsmodus' = 'Maintenance mode'; 'Witness (Split-Brain-Schutz)' = 'Witness (split-brain protection)'
+    'Witness erreichbar' = 'Witness reachable'; 'Write-Through erzwungen' = 'Write-through forced'; 'Zeitquelle' = 'Time source'
+    'Zeitsynchronisation' = 'Time synchronization'; 'iSCSI-Digest' = 'iSCSI digest'; 'iSCSI-Netzwerkkarten' = 'iSCSI NICs'; 'vDisk deaktiviert' = 'vDisk disabled'
+    'vDisk-Status' = 'vDisk status'; 'Überbuchung' = 'Overprovisioning'; 'Übertragungsfehler' = 'Transmission errors'
+    'E-Mail-Einstellungen (Get-DcsSMTPSettings)' = 'E-mail settings (Get-DcsSMTPSettings)'; 'Konfigurationsstatus (Get-DcsConfigurationState)' = 'Configuration state (Get-DcsConfigurationState)'
+    'Monitore (Get-DcsMonitor)' = 'Monitors (Get-DcsMonitor)'; 'Pool-Disks (Get-DcsPoolMember)' = 'Pool disks (Get-DcsPoolMember)'
+    'Replikationen (Get-DcsReplication)' = 'Replications (Get-DcsReplication)'; 'Speicherprofile (Get-DcsStorageProfile)' = 'Storage profiles (Get-DcsStorageProfile)'
+    'Spiegelbeziehungen (Get-DcsMirror)' = 'Mirror relationships (Get-DcsMirror)'; 'Syslog-Einstellungen (Get-DcsSyslogSettings)' = 'Syslog settings (Get-DcsSyslogSettings)'
+    'Aktiv' = 'Active'; 'AktiveSeite' = 'ActiveSide'; 'Ausgeliefert' = 'Served'; 'AusstehendMB' = 'PendingMB'; 'CacheGröße' = 'CacheSize'; 'Fehler' = 'Failure'
+    'Frei' = 'Free'; 'Freigegeben' = 'Enabled'; 'Gegenstelle' = 'Remote'; 'Gesamt' = 'Total'; 'Größe' = 'Size'; 'ImSubnetz' = 'InSubnet'; 'Karte' = 'NIC'
+    'Lokal' = 'Local'; 'Pausiert' = 'Paused'; 'Pfadrichtlinie' = 'PathPolicy'; 'Profil' = 'Profile'; 'PufferFrei' = 'BufferFree'; 'Richtung' = 'Direction'
+    'Rolle' = 'Role'; 'Seiten' = 'Sides'; 'Treiber' = 'Driver'; 'Typ' = 'Type'; 'Verbindung' = 'Connection'; 'VersatzSek' = 'LagSec'; 'Ziel' = 'Target'
+    'Übertragung' = 'Transfer'; 'Verschlüsselt' = 'Encrypted'; 'Zugriff' = 'Access'
+}
+# Anzeigename eines Schlüssels in der aktuellen Sprache (oder -Lang); unbekannte Namen (z. B. DataCore-Monitore) bleiben unverändert
+function Get-SsyLabel([string]$Name, [string]$Lang = $script:Lang) {
+    if ($Lang -ne 'en' -or -not $Name) { return $Name }
+    if ($script:LabelEn.ContainsKey($Name)) { return $script:LabelEn[$Name] }
+    if ($Name -match '^Abfrage: (.+)$') { return "Query: $(Get-SsyLabel $Matches[1] $Lang)" }
+    if ($Name -match '^Dienst (.+)$') { return "Service $($Matches[1])" }
+    if ($Name -match '^Alarme letzte (\d+) h$') { return "Alerts last $($Matches[1]) h" }
+    if ($Name -match '^MTU einheitlich \((.+)\)$') { return "Consistent MTU ($($Matches[1]))" }
+    if ($Name -match '^Cache-Größe (.+) \((Get-Dcs\w+)\)$') { return "Cache size $($Matches[1]) ($($Matches[2]))" }
+    if ($Name -match '^Pufferordner (.+) \((Get-Dcs\w+)\)$') { return "Buffer folder $($Matches[1]) ($($Matches[2]))" }
+    $Name
+}
+# Wert aus der Konfigurationsdatei unter deutschem oder englischem Namen
+function Get-SsyCfgValue($Obj, [string[]]$Names) { foreach ($n in $Names) { if ($Obj.PSObject.Properties[$n] -and "$($Obj.$n)") { return "$($Obj.$n)" } }; '' }
+function Get-SsyDateText($d) { ([datetime]$d).ToString((L 'dd.MM.yyyy' 'yyyy-MM-dd')) }
 $script:Checks = New-Object System.Collections.Generic.List[object]
 $script:Inventory = New-Object System.Text.StringBuilder
 $script:Conn = $null
@@ -87,24 +176,28 @@ function Import-SsyConfig([string]$Path) {
     $script:T = $script:TDefault.Clone(); $script:Exceptions = @()
     if (-not $Path) { return }
     try { $cfg = Get-Content -Path $Path -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop }
-    catch { Add-SsyCheck 'Tool' 'Konfigurationsdatei' (Split-Path $Path -Leaf) 'Info' "Nicht lesbar: $($_.Exception.Message) - es gelten die Standardwerte" 'JSON-Datei prüfen (z. B. mit einem JSON-Validator)'; return }
+    catch { Add-SsyCheck 'Tool' 'Konfigurationsdatei' (Split-Path $Path -Leaf) 'Info' (L "Nicht lesbar: $($_.Exception.Message) - es gelten die Standardwerte" "Not readable: $($_.Exception.Message) - default values apply") (L 'JSON-Datei prüfen (z. B. mit einem JSON-Validator)' 'Check the JSON file (e.g. with a JSON validator)'); return }
     $unknown = @()
-    if ($cfg.Schwellwerte) {
-        foreach ($p in $cfg.Schwellwerte.PSObject.Properties) {
+    # Deutsche und englische Schlüssel: Schwellwerte/Thresholds, Ausnahmen/Exceptions, Pruefung/Check, Grund/Reason, Bis/Until, Bereich/Category, Objekt/Object
+    $thr = if ($cfg.Schwellwerte) { $cfg.Schwellwerte } else { $cfg.Thresholds }
+    if ($thr) {
+        foreach ($p in $thr.PSObject.Properties) {
             if (-not $script:T.ContainsKey($p.Name)) { $unknown += $p.Name; continue }
-            try { $script:T[$p.Name] = [double]$p.Value } catch { $unknown += "$($p.Name) (kein Zahlenwert)" }
+            try { $script:T[$p.Name] = [double]$p.Value } catch { $unknown += "$($p.Name) $(L '(kein Zahlenwert)' '(not a number)')" }
         }
     }
-    if ($unknown) { Add-SsyCheck 'Tool' 'Konfigurationsdatei' (Split-Path $Path -Leaf) 'Info' "Unbekannte oder ungültige Schwellwerte ignoriert: $($unknown -join ', ')" "Gültige Namen: $(($script:T.Keys | Sort-Object) -join ', ')" }
+    if ($unknown) { Add-SsyCheck 'Tool' 'Konfigurationsdatei' (Split-Path $Path -Leaf) 'Info' (L "Unbekannte oder ungültige Schwellwerte ignoriert: $($unknown -join ', ')" "Unknown or invalid thresholds ignored: $($unknown -join ', ')") (L "Gültige Namen: $(($script:T.Keys | Sort-Object) -join ', ')" "Valid names: $(($script:T.Keys | Sort-Object) -join ', ')") }
     $bad = 0
-    $script:Exceptions = @(foreach ($e in @($cfg.Ausnahmen)) {
+    $script:Exceptions = @(foreach ($e in @(@($cfg.Ausnahmen) + @($cfg.Exceptions))) {
             if (-not $e) { continue }
-            if (-not "$($e.Pruefung)" -or -not "$($e.Grund)") { $bad++; continue }
-            $bis = $null; if ("$($e.Bis)") { try { $bis = [datetime]::ParseExact("$($e.Bis)", 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture) } catch { $bad++; continue } }
-            [pscustomobject]@{ Check = "$($e.Pruefung)"; Category = "$($e.Bereich)"; Object = $(if ("$($e.Objekt)") { "$($e.Objekt)" } else { '*' }); Reason = "$($e.Grund)"; Until = $bis; Used = $false; Expired = $false }
+            $ck = Get-SsyCfgValue $e 'Pruefung', 'Check'; $why = Get-SsyCfgValue $e 'Grund', 'Reason'; $until = Get-SsyCfgValue $e 'Bis', 'Until'
+            $cat = Get-SsyCfgValue $e 'Bereich', 'Category'; $objp = Get-SsyCfgValue $e 'Objekt', 'Object'
+            if (-not $ck -or -not $why) { $bad++; continue }
+            $bis = $null; if ($until) { try { $bis = [datetime]::ParseExact($until, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture) } catch { $bad++; continue } }
+            [pscustomobject]@{ Check = $ck; Category = $cat; Object = $(if ($objp) { $objp } else { '*' }); Reason = $why; Until = $bis; Used = $false; Expired = $false }
         })
-    if ($bad) { Add-SsyCheck 'Tool' 'Ausnahmeliste' (Split-Path $Path -Leaf) 'Info' "$bad Ausnahme(n) unvollständig oder mit ungültigem Datum ignoriert" 'Jede Ausnahme braucht "Pruefung" und "Grund"; "Bis" im Format JJJJ-MM-TT' }
-    Write-SsyLog "Konfiguration geladen: $Path ($(@($script:Exceptions).Count) Ausnahme(n))"
+    if ($bad) { Add-SsyCheck 'Tool' 'Ausnahmeliste' (Split-Path $Path -Leaf) 'Info' (L "$bad Ausnahme(n) unvollständig oder mit ungültigem Datum ignoriert" "$bad exception(s) incomplete or with invalid date ignored") (L 'Jede Ausnahme braucht "Pruefung" und "Grund"; "Bis" im Format JJJJ-MM-TT' 'Each exception needs "Check" and "Reason"; "Until" in the format YYYY-MM-DD') }
+    Write-SsyLog (L "Konfiguration geladen: $Path ($(@($script:Exceptions).Count) Ausnahme(n))" "Configuration loaded: $Path ($(@($script:Exceptions).Count) exception(s))")
 }
 # Akzeptierte Befunde: Status wird OK, der ursprüngliche Status und der Grund bleiben im Ergebnis sichtbar.
 # Abgelaufene Ausnahmen greifen nicht mehr und werden gemeldet - eine Ausnahme soll kein Problem auf Dauer verstecken.
@@ -114,16 +207,17 @@ function Set-SsyExceptions {
     foreach ($c in $script:Checks.ToArray()) {
         if ($c.Rank -lt 1 -or $c.Category -eq 'Tool') { continue }
         foreach ($e in $script:Exceptions) {
-            if ($c.Check -notlike $e.Check -or "$($c.Object)" -notlike $e.Object -or ($e.Category -and $c.Category -notlike $e.Category)) { continue }
+            # Prüfung und Bereich dürfen auch mit ihrem englischen Anzeigenamen angegeben sein
+            if (($c.Check -notlike $e.Check -and (Get-SsyLabel $c.Check 'en') -notlike $e.Check) -or "$($c.Object)" -notlike $e.Object -or ($e.Category -and $c.Category -notlike $e.Category -and (Get-SsyLabel $c.Category 'en') -notlike $e.Category)) { continue }
             if ($e.Until -and $e.Until.Date -lt $now.Date) { $e.Expired = $true; continue }
-            $c.Accepted = "$($c.Status): $($e.Reason)$(if ($e.Until) { " (bis $($e.Until.ToString('dd.MM.yyyy')))" })"
-            $c.Result = "[akzeptiert, war $($c.Status)] $($c.Result) - Grund: $($e.Reason)"
+            $c.Accepted = "$(Get-SsyLabel $c.Status): $($e.Reason)$(if ($e.Until) { " ($(L 'bis' 'until') $(Get-SsyDateText $e.Until))" })"
+            $c.Result = L "[akzeptiert, war $($c.Status)] $($c.Result) - Grund: $($e.Reason)" "[accepted, was $(Get-SsyLabel $c.Status)] $($c.Result) - reason: $($e.Reason)"
             $c.Status = 'OK'; $c.Rank = 0; $e.Used = $true
             break
         }
     }
     foreach ($e in @($script:Exceptions | Where-Object { $_.Expired -eq $true })) {   # eigenes Feld: "$true -eq 'text'" wäre in PowerShell wahr
-        Add-SsyCheck 'Betrieb' 'Ausnahme abgelaufen' $e.Check 'Info' "Ausnahme für '$($e.Check)' ($($e.Object)) ist am $($e.Until.ToString('dd.MM.yyyy')) abgelaufen - der Befund wird wieder gewertet" 'Befund beheben oder Ausnahme bewusst verlängern'
+        Add-SsyCheck 'Betrieb' 'Ausnahme abgelaufen' $e.Check 'Info' (L "Ausnahme für '$($e.Check)' ($($e.Object)) ist am $(Get-SsyDateText $e.Until) abgelaufen - der Befund wird wieder gewertet" "Exception for '$($e.Check)' ($($e.Object)) expired on $(Get-SsyDateText $e.Until) - the finding counts again") (L 'Befund beheben oder Ausnahme bewusst verlängern' 'Fix the finding or deliberately extend the exception')
     }
     Update-SsyMonitorSummary
 }
@@ -133,18 +227,18 @@ function Update-SsyMonitorSummary {
     $sum = $script:Checks | Where-Object { $_.Category -eq 'Monitore & Alarme' -and $_.Check -eq 'DataCore-Monitore' } | Select-Object -First 1
     if (-not $sum) { return }
     $acc = @($script:Checks | Where-Object { $_.Category -eq 'Monitore & Alarme' -and $_.Accepted -and $_.Check -ne 'DataCore-Monitore' -and $_.Check -notmatch '^Alarme letzte|^Unbestätigte Alarme' }).Count
-    $txt = "$($sum.Result)" -replace ' \((davon \d+ )?akzeptiert\)', ''
-    if ($acc -and $txt -match '(\d+) auffällig') {
+    $txt = "$($sum.Result)" -replace ' \((davon \d+ akzeptiert|akzeptiert|\d+ of them accepted|accepted)\)', ''
+    if ($acc -and $txt -match '(\d+) (auffällig|with issues)') {
         $n = [int]$Matches[1]
-        $txt = $txt -replace '(\d+ auffällig)', $(if ($acc -ge $n) { '$1 (akzeptiert)' } else { "`$1 (davon $acc akzeptiert)" })
+        $txt = $txt -replace '(\d+ (auffällig|with issues))', $(if ($acc -ge $n) { "`$1 ($(L 'akzeptiert' 'accepted'))" } else { "`$1 ($(L "davon $acc akzeptiert" "$acc of them accepted"))" })
     }
     $sum.Result = $txt
 }
 # Schreibt eine Ausnahme in die Konfigurationsdatei (legt sie bei Bedarf an); übrige Inhalte bleiben erhalten.
 # Prüfungs- und Objektname werden maskiert, damit Zeichen wie [ ] * im Namen nicht als Platzhalter wirken.
 function Add-SsyConfigException([string]$Path, [string]$Check, [string]$Category, [string]$Object, [string]$Reason, $Until) {
-    if (-not "$Reason".Trim()) { throw 'Bitte einen Grund angeben - er erscheint im Bericht.' }
-    if (-not $Check) { throw 'Keine Prüfung angegeben.' }
+    if (-not "$Reason".Trim()) { throw (L 'Bitte einen Grund angeben - er erscheint im Bericht.' 'Please enter a reason - it appears in the report.') }
+    if (-not $Check) { throw (L 'Keine Prüfung angegeben.' 'No check specified.') }
     $cfg = $null
     if (Test-Path $Path) { $cfg = Get-Content -Path $Path -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop }   # unlesbar: abbrechen statt überschreiben
     if (-not $cfg) { $cfg = New-Object PSObject }
@@ -174,8 +268,8 @@ function Update-SsyResultExceptions($Result, [string]$ConfigPath) {
 #endregion
 function Invoke-SsyStep([string]$Category, [string]$Name, [scriptblock]$Body) {
     try { & $Body } catch {
-        Write-SsyLog "FEHLER in '$Name': $($_.Exception.Message)"
-        Add-SsyCheck 'Tool' $Name $Category 'Info' "Prüfung konnte nicht vollständig ausgeführt werden: $($_.Exception.Message)" 'Tool als Administrator auf einem SANsymphony-Server starten; ggf. ältere SANsymphony-Version ohne diese Funktion'
+        Write-SsyLog (L "FEHLER in '$Name': $($_.Exception.Message)" "ERROR in '$(Get-SsyLabel $Name)': $($_.Exception.Message)")
+        Add-SsyCheck 'Tool' $Name $Category 'Info' (L "Prüfung konnte nicht vollständig ausgeführt werden: $($_.Exception.Message)" "Check could not be completed: $($_.Exception.Message)") (L 'Tool als Administrator auf einem SANsymphony-Server starten; ggf. ältere SANsymphony-Version ohne diese Funktion' 'Run the tool as administrator on a SANsymphony server; possibly an older SANsymphony version without this function')
     }
 }
 # Führt eine Abfrage aus und liefert immer ein Array - oder $null, wenn die Abfrage gescheitert ist.
@@ -187,9 +281,9 @@ function Get-SsyData([string]$Category, [string]$What, [scriptblock]$Query) {
     try { return , @(& $Query) }
     catch {
         $notThere = ($_.Exception -is [System.Management.Automation.CommandNotFoundException]) -or ("$($_.FullyQualifiedErrorId)" -match 'CommandNotFound')
-        $msg = if ($notThere) { "Abfrage '$What' gibt es in dieser SANsymphony-Version nicht" } else { "Abfrage '$What' fehlgeschlagen: $($_.Exception.Message)" }
+        $msg = if ($notThere) { L "Abfrage '$What' gibt es in dieser SANsymphony-Version nicht" "Query '$(Get-SsyLabel $What)' does not exist in this SANsymphony version" } else { L "Abfrage '$What' fehlgeschlagen: $($_.Exception.Message)" "Query '$(Get-SsyLabel $What)' failed: $($_.Exception.Message)" }
         Write-SsyLog $msg
-        Add-SsyCheck 'Tool' "Abfrage: $What" $Category 'Info' "$msg - die davon abhängigen Prüfungen fehlen im Ergebnis bzw. sind als 'nicht prüfbar' markiert" $(if ($notThere) { 'Prüfung entfällt bei dieser Version' } else { 'Tool als Administrator auf einem SANsymphony-Server starten; Dienst DataCore Executive prüfen' })
+        Add-SsyCheck 'Tool' "Abfrage: $What" $Category 'Info' (L "$msg - die davon abhängigen Prüfungen fehlen im Ergebnis bzw. sind als 'nicht prüfbar' markiert" "$msg - dependent checks are missing from the result or marked as 'not checkable'") $(if ($notThere) { L 'Prüfung entfällt bei dieser Version' 'Check not applicable for this version' } else { L 'Tool als Administrator auf einem SANsymphony-Server starten; Dienst DataCore Executive prüfen' 'Run the tool as administrator on a SANsymphony server; check the DataCore Executive service' })
         return $null
     }
 }
@@ -210,8 +304,10 @@ function Add-SsyInventory([string]$Title, $Rows, [string[]]$Columns) {
     $r = @($Rows)
     if ($r.Count) {
         $t = if ($Columns) { $r | Select-Object $Columns } else { $r }
+        # Spaltennamen in der Anzeigesprache (die Zeilen selbst behalten ihre Eigenschaften, Prüfungen greifen darauf zu)
+        if ($script:Lang -eq 'en') { $t = @($t | ForEach-Object { $h = [ordered]@{}; foreach ($p in $_.PSObject.Properties) { $h[(Get-SsyLabel $p.Name)] = $p.Value }; [pscustomobject]$h }) }
         [void]$script:Inventory.AppendLine((($t | Format-Table -AutoSize -Wrap | Out-String -Width 400).Trim()))
-    } else { [void]$script:Inventory.AppendLine('(keine)') }
+    } else { [void]$script:Inventory.AppendLine((L '(keine)' '(none)')) }
     [void]$script:Inventory.AppendLine('')
 }
 
@@ -241,7 +337,7 @@ function Get-SsyCleanIp($addr) { ("$addr" -replace '^::(ffff:)?', '').Trim() }
 function Get-SsyShort([string]$s, [int]$n = 90) { if (-not $s) { return '' }; $s = $s.Trim(); if ($s.Length -le $n) { $s } else { $s.Substring(0, $n) + '…' } }
 function Get-SsyPerf($id) {
     try { Get-DcsPerformanceCounter -Object ([string]$id) -ErrorAction Stop }
-    catch { if ($script:PerfFailures -notcontains "$id") { [void]$script:PerfFailures.Add("$id"); Write-SsyLog "Leistungszähler für $id nicht lesbar: $($_.Exception.Message)" }; $null }
+    catch { if ($script:PerfFailures -notcontains "$id") { [void]$script:PerfFailures.Add("$id"); Write-SsyLog (L "Leistungszähler für $id nicht lesbar: $($_.Exception.Message)" "Performance counters for $id not readable: $($_.Exception.Message)") }; $null }
 }
 function Test-SsyTcpPort([string]$HostName, [int]$Port, [int]$TimeoutMs = 2000) {
     $c = New-Object System.Net.Sockets.TcpClient
@@ -304,13 +400,13 @@ function Import-SsyCmdlets {
         $base = (Get-ItemProperty 'HKLM:\SOFTWARE\DataCore\SANsymphony' -ErrorAction SilentlyContinue).InstallPath
         if ($base) { $alt = Join-Path (Split-Path $base -Parent) 'Powershell Support\DataCore.Executive.Cmdlets.dll'; if (Test-Path $alt) { $dll = $alt } }
     }
-    if (-not (Test-Path $dll)) { throw 'DataCore-PowerShell-Cmdlets nicht gefunden. Das Tool muss auf einem SANsymphony-Server laufen.' }
+    if (-not (Test-Path $dll)) { throw (L 'DataCore-PowerShell-Cmdlets nicht gefunden. Das Tool muss auf einem SANsymphony-Server laufen.' 'DataCore PowerShell cmdlets not found. The tool must run on a SANsymphony server.') }
     Import-Module $dll -DisableNameChecking -WarningAction SilentlyContinue -ErrorAction Stop
 }
 
 function Enable-SsyRawRecording([int]$Seconds, [bool]$SkipPerformance, [string]$ToolVersion) {
     $cmds = @(Get-Command -CommandType $script:RawCmdTypes -Name 'Get-Dcs*', 'Connect-DcsServer', 'Disconnect-DcsServer' -ErrorAction SilentlyContinue)
-    if (-not $cmds.Count) { throw 'Aufzeichnung nicht möglich: keine DataCore-Cmdlets geladen.' }
+    if (-not $cmds.Count) { throw (L 'Aufzeichnung nicht möglich: keine DataCore-Cmdlets geladen.' 'Recording not possible: no DataCore cmdlets loaded.') }
     $script:Raw = @{ Mode = 'Record'; Calls = @{}; Pos = @{}
         Meta = [ordered]@{ Format = 2; ToolVersion = $ToolVersion; Computer = $env:COMPUTERNAME; CaptureTime = (Get-Date).ToString('o'); LocalServerId = ''
             Seconds = $(if ($SkipPerformance) { 0 } else { $Seconds }); Commands = @($cmds | ForEach-Object { $_.Name }) } }
@@ -335,15 +431,15 @@ function Save-SsyRawData([string]$Path) {
 }
 
 function Import-SsyRawData([string]$Path) {
-    if (-not (Test-Path $Path)) { throw "Rohdaten-Datei nicht gefunden: $Path" }
+    if (-not (Test-Path $Path)) { throw (L "Rohdaten-Datei nicht gefunden: $Path" "Raw data file not found: $Path") }
     $dir = Join-Path $env:TEMP ('SsyRaw_' + [guid]::NewGuid().ToString('N'))
     try {
         Expand-Archive -Path $Path -DestinationPath $dir -Force
         $file = Get-ChildItem -Path $dir -Filter 'rohdaten.clixml' -Recurse | Select-Object -First 1
-        if (-not $file) { throw 'Keine Rohdaten (rohdaten.clixml) in der Datei gefunden.' }
+        if (-not $file) { throw (L 'Keine Rohdaten (rohdaten.clixml) in der Datei gefunden.' 'No raw data (rohdaten.clixml) found in the file.') }
         $data = Import-Clixml -Path $file.FullName
     } finally { Remove-Item -Path $dir -Recurse -Force -ErrorAction SilentlyContinue }
-    if ([int]$data.Meta.Format -lt 2) { throw "Diese Rohdaten stammen aus einer Vorabversion des Tools ($($data.Meta.ToolVersion)) und speichern Statuswerte als Zahlen - die Auswertung wäre falsch. Bitte mit der aktuellen Version neu aufzeichnen." }
+    if ([int]$data.Meta.Format -lt 2) { throw (L "Diese Rohdaten stammen aus einer Vorabversion des Tools ($($data.Meta.ToolVersion)) und speichern Statuswerte als Zahlen - die Auswertung wäre falsch. Bitte mit der aktuellen Version neu aufzeichnen." "This raw data comes from a pre-release of the tool ($($data.Meta.ToolVersion)) and stores status values as numbers - the analysis would be wrong. Please record again with the current version.") }
     $calls = @{}
     foreach ($e in @($data.Entries)) {
         Restore-SsyRawText $e.Data
@@ -377,7 +473,7 @@ function Get-SsyRawReplay([string]$Name, $A) {
     $k = Get-SsyRawKey $Name $A
     $list = $script:Raw.Calls[$k]
     if (-not $list -and $script:RawPhase -ne 'Check') { $k = $k -replace '^[^|]+', 'Check'; $list = $script:Raw.Calls[$k] }
-    if (-not $list) { throw "Offline-Analyse: Aufruf '$Name $((@($A) | ForEach-Object { "$_" }) -join ' ')' ist nicht in den Rohdaten enthalten (andere Tool-Version bei der Aufzeichnung?)" }
+    if (-not $list) { throw (L "Offline-Analyse: Aufruf '$Name $((@($A) | ForEach-Object { "$_" }) -join ' ')' ist nicht in den Rohdaten enthalten (andere Tool-Version bei der Aufzeichnung?)" "Offline analysis: call '$Name $((@($A) | ForEach-Object { "$_" }) -join ' ')' is not contained in the raw data (different tool version when recording?)") }
     $i = [int]$script:Raw.Pos[$k]; $script:Raw.Pos[$k] = $i + 1
     $e = $list[[math]::Min($i, $list.Count - 1)]
     if (-not $e.Ok) { throw "$($e.Error)" }
@@ -431,20 +527,20 @@ function Initialize-Ssy {
 # (andere SANsymphony-Version), wird das sichtbar - statt dass "$($x.Fehlt)" leer ist und als unauffällig gilt.
 function Test-SsySchema {
     $expect = [ordered]@{
-        'Servergruppe'   = @{ Obj = $script:Group; Props = 'OurGroup', 'OutOfCompliance', 'LicenseType', 'NextExpirationDate', 'State' }
+        (L 'Servergruppe' 'Server group') = @{ Obj = $script:Group; Props = 'OurGroup', 'OutOfCompliance', 'LicenseType', 'NextExpirationDate', 'State' }
         'Server'         = @{ Obj = ($script:OwnServers | Select-Object -First 1); Props = 'State', 'CacheState', 'PowerState', 'MaintenanceModeEnabled', 'LicenseExceeded', 'OutOfCompliance', 'TotalSystemMemory', 'AvailableSystemMemory', 'ProductVersion', 'ProductBuild', 'GroupId' }
         'Pool'           = @{ Obj = ($script:Pools | Select-Object -First 1); Props = 'PoolStatus', 'PoolMode', 'ServerId' }
-        'Physische Disk' = @{ Obj = ($script:PDisks | Select-Object -First 1); Props = 'DiskStatus', 'SmartStatus', 'PresenceStatus', 'PoolMemberId', 'Type', 'HostId' }
+        (L 'Physische Disk' 'Physical disk') = @{ Obj = ($script:PDisks | Select-Object -First 1); Props = 'DiskStatus', 'SmartStatus', 'PresenceStatus', 'PoolMemberId', 'Type', 'HostId' }
         'vDisk'          = @{ Obj = ($script:VDisks | Select-Object -First 1); Props = 'DiskStatus', 'Type', 'WriteThrough', 'IsServed', 'Offline', 'Disabled' }
         'Logical Disk'   = @{ Obj = ($script:LDisks | Select-Object -First 1); Props = 'VirtualDiskId', 'Failure', 'DataStatus', 'PresenceStatus', 'ExtendedCaption' }
         'Port'           = @{ Obj = ($script:Ports | Where-Object { $_.ServerPortProperties } | Select-Object -First 1); Props = 'HostId', 'Connected', 'ServerPortProperties' }
-        'Replikation'    = @{ Obj = ($script:Repl | Select-Object -First 1); Props = 'ReplicationState', 'FailureStatus', 'Paused', 'IsActiveSide', 'FirstServerId' }
+        (L 'Replikation' 'Replication') = @{ Obj = ($script:Repl | Select-Object -First 1); Props = 'ReplicationState', 'FailureStatus', 'Paused', 'IsActiveSide', 'FirstServerId' }
     }
     foreach ($k in $expect.Keys) {
         $o = $expect[$k].Obj; if ($null -eq $o) { continue }   # keine Objekte dieses Typs
         $miss = @($expect[$k].Props | Where-Object { -not (Test-SsyProp $o $_) })
         if ($miss.Count) {
-            Add-SsyCheck 'Tool' 'Datenmodell' $k 'Info' "Eigenschaften fehlen: $($miss -join ', ') - davon abhängige Prüfungen sind unzuverlässig" 'Andere SANsymphony-Version als erwartet: betroffene Werte in der DataCore-Konsole kontrollieren und Tool anpassen' ("Vorhandene Eigenschaften: " + (($o.PSObject.Properties.Name | Sort-Object) -join ', '))
+            Add-SsyCheck 'Tool' 'Datenmodell' $k 'Info' (L "Eigenschaften fehlen: $($miss -join ', ') - davon abhängige Prüfungen sind unzuverlässig" "Properties missing: $($miss -join ', ') - dependent checks are unreliable") (L 'Andere SANsymphony-Version als erwartet: betroffene Werte in der DataCore-Konsole kontrollieren und Tool anpassen' 'SANsymphony version differs from what is expected: verify the affected values in the DataCore console and adapt the tool') ((L 'Vorhandene Eigenschaften: ' 'Available properties: ') + (($o.PSObject.Properties.Name | Sort-Object) -join ', '))
         }
     }
 }
@@ -453,79 +549,79 @@ function Test-SsySchema {
 function Test-SsyGroupAndServers {
     $g = $script:Group
     Invoke-SsyStep 'Lizenz & Software' 'Servergruppe' {
-        if (-not (Test-SsyProp $g 'OutOfCompliance')) { Add-SsyCheck 'Lizenz & Software' 'Lizenz-Compliance' $g.Caption 'Info' "Nicht prüfbar - Eigenschaft OutOfCompliance fehlt (Lizenztyp: $($g.LicenseType))" 'Lizenzstatus in der DataCore-Konsole prüfen' }
-        elseif ($g.OutOfCompliance) { Add-SsyCheck 'Lizenz & Software' 'Lizenz-Compliance' $g.Caption 'Kritisch' 'Servergruppe ist außerhalb der Lizenzbedingungen' 'Lizenz prüfen und aktualisieren' }
-        else { Add-SsyCheck 'Lizenz & Software' 'Lizenz-Compliance' $g.Caption 'OK' "Lizenztyp: $($g.LicenseType)" }
-        if ("$($g.LicenseType)" -match 'Trial') { Add-SsyCheck 'Lizenz & Software' 'Lizenztyp' $g.Caption 'Info' 'Testlizenz (Trial) aktiv' 'Vor Produktivbetrieb reguläre Lizenz einspielen' }
+        if (-not (Test-SsyProp $g 'OutOfCompliance')) { Add-SsyCheck 'Lizenz & Software' 'Lizenz-Compliance' $g.Caption 'Info' (L "Nicht prüfbar - Eigenschaft OutOfCompliance fehlt (Lizenztyp: $($g.LicenseType))" "Not checkable - property OutOfCompliance missing (license type: $($g.LicenseType))") (L 'Lizenzstatus in der DataCore-Konsole prüfen' 'Check the license status in the DataCore console') }
+        elseif ($g.OutOfCompliance) { Add-SsyCheck 'Lizenz & Software' 'Lizenz-Compliance' $g.Caption 'Kritisch' (L 'Servergruppe ist außerhalb der Lizenzbedingungen' 'Server group is out of license compliance') (L 'Lizenz prüfen und aktualisieren' 'Check and update the license') }
+        else { Add-SsyCheck 'Lizenz & Software' 'Lizenz-Compliance' $g.Caption 'OK' (L "Lizenztyp: $($g.LicenseType)" "License type: $($g.LicenseType)") }
+        if ("$($g.LicenseType)" -match 'Trial') { Add-SsyCheck 'Lizenz & Software' 'Lizenztyp' $g.Caption 'Info' (L 'Testlizenz (Trial) aktiv' 'Trial license active') (L 'Vor Produktivbetrieb reguläre Lizenz einspielen' 'Install a regular license before production use') }
         $exp = $g.NextExpirationDate
         if ($exp -and ([datetime]$exp).Year -gt 2000) {
             $days = [int]((([datetime]$exp) - (Get-SsyNow)).TotalDays)
             $st = if ($days -lt 0) { 'Kritisch' } elseif ($days -lt 30) { 'Warnung' } else { 'OK' }
-            Add-SsyCheck 'Lizenz & Software' 'Lizenzablauf' $g.Caption $st "Nächster Ablauf: $(([datetime]$exp).ToString('dd.MM.yyyy')) ($days Tage)" $(if ($st -ne 'OK') { 'Lizenz rechtzeitig verlängern - abgelaufene Lizenz stoppt Server' })
+            Add-SsyCheck 'Lizenz & Software' 'Lizenzablauf' $g.Caption $st (L "Nächster Ablauf: $(([datetime]$exp).ToString('dd.MM.yyyy')) ($days Tage)" "Next expiry: $(Get-SsyDateText $exp) ($days days)") $(if ($st -ne 'OK') { (L 'Lizenz rechtzeitig verlängern - abgelaufene Lizenz stoppt Server' 'Renew the license in time - an expired license stops the servers') })
         }
         $vers = @($script:OwnServers | ForEach-Object { "$($_.ProductVersion) (Build $($_.ProductBuild))" } | Sort-Object -Unique)
-        if ($vers.Count -gt 1) { Add-SsyCheck 'Lizenz & Software' 'Gleicher Versionsstand' $g.Caption 'Warnung' "Unterschiedliche Versionen: $($vers -join '; ')" 'Alle Server auf denselben PSP-Stand bringen' }
-        else { Add-SsyCheck 'Lizenz & Software' 'Gleicher Versionsstand' $g.Caption 'OK' "Alle Server auf $($vers -join '')" }
+        if ($vers.Count -gt 1) { Add-SsyCheck 'Lizenz & Software' 'Gleicher Versionsstand' $g.Caption 'Warnung' (L "Unterschiedliche Versionen: $($vers -join '; ')" "Different versions: $($vers -join '; ')") (L 'Alle Server auf denselben PSP-Stand bringen' 'Bring all servers to the same PSP level') }
+        else { Add-SsyCheck 'Lizenz & Software' 'Gleicher Versionsstand' $g.Caption 'OK' (L "Alle Server auf $($vers -join '')" "All servers on $($vers -join '')") }
         # Mindest-PSP nur, wenn in der Konfiguration gesetzt (MinPsp) - Supportstände ändern sich, daher keine fest eingebaute Liste
         if ($script:T.MinPsp -gt 0) {
             foreach ($s in $script:OwnServers) {
-                if ("$($s.ProductVersion)" -match 'PSP\s*(\d+)' -and [int]$Matches[1] -lt $script:T.MinPsp) { Add-SsyCheck 'Lizenz & Software' 'Mindest-PSP' $s.Caption 'Warnung' "$($s.ProductVersion) liegt unter dem vorgegebenen Mindeststand PSP $([int]$script:T.MinPsp)" 'Update auf einen aktuellen, unterstützten PSP planen (Release Notes und Kompatibilitätsliste von DataCore beachten)' }
+                if ("$($s.ProductVersion)" -match 'PSP\s*(\d+)' -and [int]$Matches[1] -lt $script:T.MinPsp) { Add-SsyCheck 'Lizenz & Software' 'Mindest-PSP' $s.Caption 'Warnung' (L "$($s.ProductVersion) liegt unter dem vorgegebenen Mindeststand PSP $([int]$script:T.MinPsp)" "$($s.ProductVersion) is below the required minimum PSP $([int]$script:T.MinPsp)") (L 'Update auf einen aktuellen, unterstützten PSP planen (Release Notes und Kompatibilitätsliste von DataCore beachten)' 'Plan an update to a current, supported PSP (observe the DataCore release notes and compatibility list)') }
             }
         }
-        if ($script:OwnServers.Count -lt 2) { Add-SsyCheck 'Verfügbarkeit' 'Anzahl Server' $g.Caption 'Info' "Gruppe hat $($script:OwnServers.Count) Server - keine synchrone Spiegelung möglich" '' }
-        else { Add-SsyCheck 'Verfügbarkeit' 'Anzahl Server' $g.Caption 'OK' "$($script:OwnServers.Count) Server in der Gruppe" }
+        if ($script:OwnServers.Count -lt 2) { Add-SsyCheck 'Verfügbarkeit' 'Anzahl Server' $g.Caption 'Info' (L "Gruppe hat $($script:OwnServers.Count) Server - keine synchrone Spiegelung möglich" "Group has $($script:OwnServers.Count) server(s) - no synchronous mirroring possible") '' }
+        else { Add-SsyCheck 'Verfügbarkeit' 'Anzahl Server' $g.Caption 'OK' (L "$($script:OwnServers.Count) Server in der Gruppe" "$($script:OwnServers.Count) servers in the group") }
         if ($script:OwnServers.Count -eq 2) {
             $wit = Get-SsyData 'Verfügbarkeit' 'Witness (Get-DcsWitness)' { Get-DcsWitness }
-            if ($null -eq $wit -and -not $g.DefaultWitness) { Add-SsyCheck 'Verfügbarkeit' 'Witness (Split-Brain-Schutz)' $g.Caption 'Info' 'Nicht prüfbar - Witness-Abfrage gescheitert' 'Witness in der DataCore-Konsole prüfen' }
-            elseif (-not $wit.Count -and -not $g.DefaultWitness) { Add-SsyCheck 'Verfügbarkeit' 'Witness (Split-Brain-Schutz)' $g.Caption 'Info' 'Kein Witness konfiguriert' 'Bei zwei Servern einen Witness einrichten, damit bei Verbindungsverlust automatisch die richtige Seite aktiv bleibt' }
-            else { Add-SsyCheck 'Verfügbarkeit' 'Witness (Split-Brain-Schutz)' $g.Caption 'OK' 'Witness vorhanden' }
+            if ($null -eq $wit -and -not $g.DefaultWitness) { Add-SsyCheck 'Verfügbarkeit' 'Witness (Split-Brain-Schutz)' $g.Caption 'Info' (L 'Nicht prüfbar - Witness-Abfrage gescheitert' 'Not checkable - witness query failed') (L 'Witness in der DataCore-Konsole prüfen' 'Check the witness in the DataCore console') }
+            elseif (-not $wit.Count -and -not $g.DefaultWitness) { Add-SsyCheck 'Verfügbarkeit' 'Witness (Split-Brain-Schutz)' $g.Caption 'Info' (L 'Kein Witness konfiguriert' 'No witness configured') (L 'Bei zwei Servern einen Witness einrichten, damit bei Verbindungsverlust automatisch die richtige Seite aktiv bleibt' 'With two servers, set up a witness so that the correct side automatically stays active if the connection is lost') }
+            else { Add-SsyCheck 'Verfügbarkeit' 'Witness (Split-Brain-Schutz)' $g.Caption 'OK' (L 'Witness vorhanden' 'Witness present') }
         }
-        if ("$($g.State)" -notmatch 'Present|Online|Healthy') { Add-SsyCheck 'Verfügbarkeit' 'Gruppenstatus' $g.Caption 'Warnung' "Status: $($g.State)" 'Gruppenstatus in der Konsole prüfen' }
+        if ("$($g.State)" -notmatch 'Present|Online|Healthy') { Add-SsyCheck 'Verfügbarkeit' 'Gruppenstatus' $g.Caption 'Warnung' "Status: $($g.State)" (L 'Gruppenstatus in der Konsole prüfen' 'Check the group status in the console') }
         $csAll = Get-SsyData 'Betrieb' 'Konfigurationsstatus (Get-DcsConfigurationState)' { Get-DcsConfigurationState }
         if ($null -ne $csAll) {
             $cs = $csAll | Select-Object -First 1
-            if (-not $cs) { Add-SsyCheck 'Betrieb' 'Konfiguration synchron' $g.Caption 'Info' 'Nicht prüfbar - kein Konfigurationsstatus geliefert' '' }
-            elseif ("$($cs.State)" -ne 'Synchronized') { Add-SsyCheck 'Betrieb' 'Konfiguration synchron' $g.Caption 'Warnung' "Konfigurationsstatus: $($cs.State)" 'Konfiguration ist nicht auf allen Servern synchron - Verbindung zwischen den Servern prüfen' }
+            if (-not $cs) { Add-SsyCheck 'Betrieb' 'Konfiguration synchron' $g.Caption 'Info' (L 'Nicht prüfbar - kein Konfigurationsstatus geliefert' 'Not checkable - no configuration state returned') '' }
+            elseif ("$($cs.State)" -ne 'Synchronized') { Add-SsyCheck 'Betrieb' 'Konfiguration synchron' $g.Caption 'Warnung' (L "Konfigurationsstatus: $($cs.State)" "Configuration state: $($cs.State)") (L 'Konfiguration ist nicht auf allen Servern synchron - Verbindung zwischen den Servern prüfen' 'Configuration is not in sync on all servers - check the connection between the servers') }
             else { Add-SsyCheck 'Betrieb' 'Konfiguration synchron' $g.Caption 'OK' 'Synchronized' }
         }
     }
     Invoke-SsyStep 'Server & Cache' 'Server' {
         $rows = foreach ($s in $script:OwnServers) {
-            if ("$($s.State)" -ne 'Online') { Add-SsyCheck 'Verfügbarkeit' 'Serverstatus' $s.Caption 'Kritisch' "Status: $($s.State)" 'Server und Dienst DataCore Executive prüfen' }
+            if ("$($s.State)" -ne 'Online') { Add-SsyCheck 'Verfügbarkeit' 'Serverstatus' $s.Caption 'Kritisch' "Status: $($s.State)" (L 'Server und Dienst DataCore Executive prüfen' 'Check the server and the DataCore Executive service') }
             else { Add-SsyCheck 'Verfügbarkeit' 'Serverstatus' $s.Caption 'OK' 'Online' }
-            if ($s.MaintenanceModeEnabled) { Add-SsyCheck 'Verfügbarkeit' 'Wartungsmodus' $s.Caption 'Warnung' 'Server ist im Wartungsmodus' 'Wartungsmodus nach Abschluss der Arbeiten beenden' }
-            if ("$($s.CacheState)" -notmatch '^Writeback') { Add-SsyCheck 'Server & Cache' 'Schreib-Cache-Modus' $s.Caption 'Kritisch' "Cache-Status: $($s.CacheState)" 'Write-Through kostet massiv Leistung: Ursache klären (Partner offline, USV, Speicher)' }
+            if ($s.MaintenanceModeEnabled) { Add-SsyCheck 'Verfügbarkeit' 'Wartungsmodus' $s.Caption 'Warnung' (L 'Server ist im Wartungsmodus' 'Server is in maintenance mode') (L 'Wartungsmodus nach Abschluss der Arbeiten beenden' 'End maintenance mode when the work is finished') }
+            if ("$($s.CacheState)" -notmatch '^Writeback') { Add-SsyCheck 'Server & Cache' 'Schreib-Cache-Modus' $s.Caption 'Kritisch' (L "Cache-Status: $($s.CacheState)" "Cache state: $($s.CacheState)") (L 'Write-Through kostet massiv Leistung: Ursache klären (Partner offline, USV, Speicher)' 'Write-through costs a lot of performance: find the cause (partner offline, UPS, storage)') }
             else { Add-SsyCheck 'Server & Cache' 'Schreib-Cache-Modus' $s.Caption 'OK' "$($s.CacheState)" }
-            if ("$($s.PowerState)" -ne 'ACOnline') { Add-SsyCheck 'Server & Cache' 'Stromversorgung' $s.Caption 'Warnung' "Power-Status: $($s.PowerState)" 'USV/Stromversorgung prüfen' }
-            else { Add-SsyCheck 'Server & Cache' 'Stromversorgung' $s.Caption 'OK' 'Netzbetrieb' }
-            if ("$($s.LogStatus)" -and "$($s.LogStatus)" -ne 'Operational') { Add-SsyCheck 'Server & Cache' 'Protokollierung' $s.Caption 'Warnung' "LogStatus: $($s.LogStatus)" 'Ereignisprotokollierung von DataCore prüfen (Platz auf C:, Dienst)' }
-            if ($s.LicenseExceeded) { Add-SsyCheck 'Lizenz & Software' 'Lizenzkapazität' $s.Caption 'Kritisch' 'Lizenz überschritten' 'Kapazität erweitern oder Lizenz aufstocken' }
-            if ($s.OutOfCompliance) { Add-SsyCheck 'Lizenz & Software' 'Server-Lizenz' $s.Caption 'Kritisch' 'Server außerhalb der Lizenzbedingungen' 'Lizenz prüfen' }
+            if ("$($s.PowerState)" -ne 'ACOnline') { Add-SsyCheck 'Server & Cache' 'Stromversorgung' $s.Caption 'Warnung' (L "Power-Status: $($s.PowerState)" "Power state: $($s.PowerState)") (L 'USV/Stromversorgung prüfen' 'Check the UPS/power supply') }
+            else { Add-SsyCheck 'Server & Cache' 'Stromversorgung' $s.Caption 'OK' (L 'Netzbetrieb' 'On mains power') }
+            if ("$($s.LogStatus)" -and "$($s.LogStatus)" -ne 'Operational') { Add-SsyCheck 'Server & Cache' 'Protokollierung' $s.Caption 'Warnung' "LogStatus: $($s.LogStatus)" (L 'Ereignisprotokollierung von DataCore prüfen (Platz auf C:, Dienst)' 'Check DataCore event logging (space on C:, service)') }
+            if ($s.LicenseExceeded) { Add-SsyCheck 'Lizenz & Software' 'Lizenzkapazität' $s.Caption 'Kritisch' (L 'Lizenz überschritten' 'License exceeded') (L 'Kapazität erweitern oder Lizenz aufstocken' 'Expand capacity or upgrade the license') }
+            if ($s.OutOfCompliance) { Add-SsyCheck 'Lizenz & Software' 'Server-Lizenz' $s.Caption 'Kritisch' (L 'Server außerhalb der Lizenzbedingungen' 'Server out of license compliance') (L 'Lizenz prüfen' 'Check the license') }
             $total = ConvertTo-SsyNumber $s.TotalSystemMemory; $avail = ConvertTo-SsyNumber $s.AvailableSystemMemory
             $cache = $null; $srvName = $s.Caption
             $cs1 = Get-SsyData 'Server & Cache' "Cache-Größe $srvName (Get-DcsServerCacheSize)" { Get-DcsServerCacheSize -Server $srvName }
             if ($cs1) { $cache = ConvertTo-SsyNumber ($cs1 | Select-Object -First 1) }
             if ($total) {
                 $pct = [math]::Round(100 * $avail / $total, 1)
-                $txt = "$([math]::Round($avail/1GB,2)) GB von $([math]::Round($total/1GB,1)) GB frei ($pct %)"
-                if ($pct -le $script:T.MemCritPct) { Add-SsyCheck 'Server & Cache' 'Freier Arbeitsspeicher' $s.Caption 'Kritisch' $txt 'RAM erweitern; DataCore-Cache und Windows brauchen Reserve' }
-                elseif ($pct -le $script:T.MemWarnPct) { Add-SsyCheck 'Server & Cache' 'Freier Arbeitsspeicher' $s.Caption 'Warnung' $txt 'RAM erweitern oder Speicherverbraucher (z. B. ILDC/ZFS-Cache, andere Software) begrenzen' }
+                $txt = (L "$([math]::Round($avail/1GB,2)) GB von $([math]::Round($total/1GB,1)) GB frei ($pct %)" "$([math]::Round($avail/1GB,2)) GB of $([math]::Round($total/1GB,1)) GB free ($pct %)")
+                if ($pct -le $script:T.MemCritPct) { Add-SsyCheck 'Server & Cache' 'Freier Arbeitsspeicher' $s.Caption 'Kritisch' $txt (L 'RAM erweitern; DataCore-Cache und Windows brauchen Reserve' 'Add RAM; the DataCore cache and Windows need headroom') }
+                elseif ($pct -le $script:T.MemWarnPct) { Add-SsyCheck 'Server & Cache' 'Freier Arbeitsspeicher' $s.Caption 'Warnung' $txt (L 'RAM erweitern oder Speicherverbraucher (z. B. ILDC/ZFS-Cache, andere Software) begrenzen' 'Add RAM or limit memory consumers (e.g. ILDC/ZFS cache, other software)') }
                 else { Add-SsyCheck 'Server & Cache' 'Freier Arbeitsspeicher' $s.Caption 'OK' $txt }
                 if ($cache) {
                     $cp = [math]::Round(100 * $cache / $total, 0)
-                    $txt2 = "$([math]::Round($cache/1GB,2)) GB Cache ($cp % des RAM)"
-                    if ($cache -lt 2GB) { Add-SsyCheck 'Server & Cache' 'Cache-Größe' $s.Caption 'Warnung' $txt2 'Sehr kleiner Schreib-/Lesecache - RAM erweitern (DataCore-Empfehlung: großzügig RAM für Cache)' }
+                    $txt2 = (L "$([math]::Round($cache/1GB,2)) GB Cache ($cp % des RAM)" "$([math]::Round($cache/1GB,2)) GB cache ($cp % of RAM)")
+                    if ($cache -lt 2GB) { Add-SsyCheck 'Server & Cache' 'Cache-Größe' $s.Caption 'Warnung' $txt2 (L 'Sehr kleiner Schreib-/Lesecache - RAM erweitern (DataCore-Empfehlung: großzügig RAM für Cache)' 'Very small read/write cache - add RAM (DataCore recommendation: generous RAM for cache)') }
                     else { Add-SsyCheck 'Server & Cache' 'Cache-Größe' $s.Caption 'OK' $txt2 }
                 }
             }
-            if ($s.IsVirtualMachine) { Add-SsyCheck 'Server & Cache' 'Plattform' $s.Caption 'Info' 'Virtueller SANsymphony-Server' 'RAM und CPU im Hypervisor reservieren, VMXNET3-NICs, Pass-Through für Speicher bevorzugen' }
+            if ($s.IsVirtualMachine) { Add-SsyCheck 'Server & Cache' 'Plattform' $s.Caption 'Info' (L 'Virtueller SANsymphony-Server' 'Virtual SANsymphony server') (L 'RAM und CPU im Hypervisor reservieren, VMXNET3-NICs, Pass-Through für Speicher bevorzugen' 'Reserve RAM and CPU in the hypervisor, use VMXNET3 NICs, prefer pass-through for storage') }
             [pscustomobject]@{ Server = $s.Caption; Status = "$($s.State)"; Version = "$($s.ProductVersion)"; Build = "$($s.ProductBuild)"; Cache = "$($s.CacheState)"
-                RAM = "$([math]::Round($total/1GB,1)) GB"; Frei = "$([math]::Round($avail/1GB,2)) GB"; CacheGröße = $(if ($cache) { "$([math]::Round($cache/1GB,1)) GB" }); CPU = "$($s.ProcessorInfo.NumberCores) Kerne"
+                RAM = "$([math]::Round($total/1GB,1)) GB"; Frei = "$([math]::Round($avail/1GB,2)) GB"; CacheGröße = $(if ($cache) { "$([math]::Round($cache/1GB,1)) GB" }); CPU = "$($s.ProcessorInfo.NumberCores) $(L 'Kerne' 'cores')"
                 VM = $s.IsVirtualMachine; IPs = "$($s.IpAddresses)" }
         }
-        Add-SsyInventory "Servergruppe $($g.Caption) - Server" $rows
+        Add-SsyInventory (L "Servergruppe $($g.Caption) - Server" "Server group $($g.Caption) - servers") $rows
         $foreign = @($script:AllServers | Where-Object { $script:OwnIds -notcontains "$($_.Id)" })
-        if ($foreign.Count) { Add-SsyInventory 'Server anderer Gruppen (Partner)' ($foreign | ForEach-Object { [pscustomobject]@{ Server = $_.Caption; Status = "$($_.State)" } }) }
+        if ($foreign.Count) { Add-SsyInventory (L 'Server anderer Gruppen (Partner)' 'Servers of other groups (partners)') ($foreign | ForEach-Object { [pscustomobject]@{ Server = $_.Caption; Status = "$($_.State)" } }) }
     }
     Invoke-SsyStep 'Betrieb' 'Zeitsynchronisation' {
         if (Test-SsyOffline) { return }   # vergleicht mit der Uhr dieses Rechners - offline sinnlos
@@ -535,25 +631,25 @@ function Test-SsyGroupAndServers {
             $t1 = [datetime]::UtcNow
             $mid = $t0.AddTicks(($t1 - $t0).Ticks / 2)
             $skew = [math]::Round([math]::Abs((([datetime]$st).ToUniversalTime() - $mid).TotalSeconds), 1)
-            $txt = "Abweichung zu diesem Server: $skew s"
-            if ($skew -ge $script:T.TimeSkewCritSec) { Add-SsyCheck 'Betrieb' 'Uhrzeit synchron' $s.Caption 'Kritisch' $txt 'Zeitsynchronisation (NTP/Domäne) auf allen Servern einrichten' }
-            elseif ($skew -ge $script:T.TimeSkewWarnSec) { Add-SsyCheck 'Betrieb' 'Uhrzeit synchron' $s.Caption 'Warnung' $txt 'Zeitsynchronisation (NTP/Domäne) prüfen - abweichende Uhren erschweren Fehleranalyse und Replikation' }
+            $txt = (L "Abweichung zu diesem Server: $skew s" "Offset to this server: $skew s")
+            if ($skew -ge $script:T.TimeSkewCritSec) { Add-SsyCheck 'Betrieb' 'Uhrzeit synchron' $s.Caption 'Kritisch' $txt (L 'Zeitsynchronisation (NTP/Domäne) auf allen Servern einrichten' 'Set up time synchronization (NTP/domain) on all servers') }
+            elseif ($skew -ge $script:T.TimeSkewWarnSec) { Add-SsyCheck 'Betrieb' 'Uhrzeit synchron' $s.Caption 'Warnung' $txt (L 'Zeitsynchronisation (NTP/Domäne) prüfen - abweichende Uhren erschweren Fehleranalyse und Replikation' 'Check time synchronization (NTP/domain) - clocks that differ complicate troubleshooting and replication') }
             else { Add-SsyCheck 'Betrieb' 'Uhrzeit synchron' $s.Caption 'OK' $txt }
         }
     }
     Invoke-SsyStep 'Betrieb' 'Konfigurationssicherung' {
         foreach ($s in $script:OwnServers) {
             $f = "$(Get-DcsBackUpFolder -Server $s.Caption -ErrorAction Stop)"
-            if (-not $f) { Add-SsyCheck 'Betrieb' 'Konfigurationssicherung' $s.Caption 'Warnung' 'Kein Sicherungsordner für die DataCore-Konfiguration festgelegt' 'Sicherungsordner festlegen und Konfiguration regelmäßig sichern (Backup-DcsConfiguration)'; continue }
+            if (-not $f) { Add-SsyCheck 'Betrieb' 'Konfigurationssicherung' $s.Caption 'Warnung' (L 'Kein Sicherungsordner für die DataCore-Konfiguration festgelegt' 'No backup folder set for the DataCore configuration') (L 'Sicherungsordner festlegen und Konfiguration regelmäßig sichern (Backup-DcsConfiguration)' 'Set a backup folder and back up the configuration regularly (Backup-DcsConfiguration)'); continue }
             if ("$($s.Id)" -eq $script:LocalServerId -and -not (Test-SsyOffline)) {
                 $last = Get-SsyLatestBackup $f
-                if (-not $last) { Add-SsyCheck 'Betrieb' 'Konfigurationssicherung' $s.Caption 'Warnung' "Ordner $f enthält keine DataCore-Sicherung (BACKUP_JJJJ_MM_TT_hh_mm_ss_<Server>)" 'Konfiguration sichern (Backup-DcsConfiguration) und regelmäßig wiederholen' }
+                if (-not $last) { Add-SsyCheck 'Betrieb' 'Konfigurationssicherung' $s.Caption 'Warnung' (L "Ordner $f enthält keine DataCore-Sicherung (BACKUP_JJJJ_MM_TT_hh_mm_ss_<Server>)" "Folder $f contains no DataCore backup (BACKUP_YYYY_MM_DD_hh_mm_ss_<server>)") (L 'Konfiguration sichern (Backup-DcsConfiguration) und regelmäßig wiederholen' 'Back up the configuration (Backup-DcsConfiguration) and repeat regularly') }
                 else {
                     $age = [int]((Get-Date) - $last.Time).TotalDays
                     $st = if ($age -gt $script:T.BackupWarnDays) { 'Warnung' } else { 'OK' }
-                    Add-SsyCheck 'Betrieb' 'Konfigurationssicherung' $s.Caption $st "Letzte Sicherung: $($last.Name) vor $age Tag(en)" $(if ($st -ne 'OK') { 'Konfiguration nach jeder Änderung und regelmäßig sichern' })
+                    Add-SsyCheck 'Betrieb' 'Konfigurationssicherung' $s.Caption $st (L "Letzte Sicherung: $($last.Name) vor $age Tag(en)" "Last backup: $($last.Name) $age day(s) ago") $(if ($st -ne 'OK') { (L 'Konfiguration nach jeder Änderung und regelmäßig sichern' 'Back up the configuration after every change and regularly') })
                 }
-            } else { Add-SsyCheck 'Betrieb' 'Konfigurationssicherung' $s.Caption 'OK' "Sicherungsordner: $f (Inhalt nur lokal prüfbar)" }
+            } else { Add-SsyCheck 'Betrieb' 'Konfigurationssicherung' $s.Caption 'OK' (L "Sicherungsordner: $f (Inhalt nur lokal prüfbar)" "Backup folder: $f (content can only be checked locally)") }
         }
     }
     Invoke-SsyStep 'Betrieb' 'Benachrichtigung' {
@@ -562,13 +658,13 @@ function Test-SsyGroupAndServers {
         $unknown = ($null -eq $smtp -or $null -eq $sys)
         $smtp = @($smtp | Where-Object { $_ }); $sys = @($sys | Where-Object { $_ })   # leere Rückgaben nicht als "eingerichtet" werten
         if (-not $smtp -and -not $sys -and -not $script:Group.SmtpSettings -and -not $script:Group.SyslogSettings -and $unknown) {
-            Add-SsyCheck 'Betrieb' 'Alarmierung (E-Mail/Syslog)' $script:Group.Caption 'Info' 'Nicht prüfbar - Abfrage der Benachrichtigungseinstellungen gescheitert' 'E-Mail-/Syslog-Benachrichtigung in der DataCore-Konsole prüfen'
+            Add-SsyCheck 'Betrieb' 'Alarmierung (E-Mail/Syslog)' $script:Group.Caption 'Info' (L 'Nicht prüfbar - Abfrage der Benachrichtigungseinstellungen gescheitert' 'Not checkable - query of the notification settings failed') (L 'E-Mail-/Syslog-Benachrichtigung in der DataCore-Konsole prüfen' 'Check e-mail/syslog notification in the DataCore console')
         } elseif (-not $smtp -and -not $sys -and -not $script:Group.SmtpSettings -and -not $script:Group.SyslogSettings) {
-            Add-SsyCheck 'Betrieb' 'Alarmierung (E-Mail/Syslog)' $script:Group.Caption 'Warnung' 'Weder E-Mail- noch Syslog-Benachrichtigung eingerichtet' 'SMTP oder Syslog einrichten, damit Ausfälle und Warnungen jemand erfährt'
-        } else { Add-SsyCheck 'Betrieb' 'Alarmierung (E-Mail/Syslog)' $script:Group.Caption 'OK' "$(if ($smtp -or $script:Group.SmtpSettings) { 'E-Mail ' })$(if ($sys -or $script:Group.SyslogSettings) { 'Syslog' })" }
+            Add-SsyCheck 'Betrieb' 'Alarmierung (E-Mail/Syslog)' $script:Group.Caption 'Warnung' (L 'Weder E-Mail- noch Syslog-Benachrichtigung eingerichtet' 'Neither e-mail nor syslog notification configured') (L 'SMTP oder Syslog einrichten, damit Ausfälle und Warnungen jemand erfährt' 'Set up SMTP or syslog so that someone learns about failures and warnings')
+        } else { Add-SsyCheck 'Betrieb' 'Alarmierung (E-Mail/Syslog)' $script:Group.Caption 'OK' "$(if ($smtp -or $script:Group.SmtpSettings) { (L 'E-Mail ' 'E-mail ') })$(if ($sys -or $script:Group.SyslogSettings) { 'Syslog' })" }
         $tel = $script:Group.TelemetryStatusInfo
         if ($tel -and "$($tel.Status)" -and "$($tel.Status)" -ne 'Connected' -and "$($script:Group.Telemetry)" -eq 'Enabled') {
-            Add-SsyCheck 'Betrieb' 'Telemetrie/Support-Verbindung' $script:Group.Caption 'Info' "Status: $($tel.Status) $($tel.Reason)" 'Internetzugang für DataCore Insight Services prüfen'
+            Add-SsyCheck 'Betrieb' 'Telemetrie/Support-Verbindung' $script:Group.Caption 'Info' "Status: $($tel.Status) $($tel.Reason)" (L 'Internetzugang für DataCore Insight Services prüfen' 'Check internet access for DataCore Insight Services')
         }
     }
 }
@@ -580,14 +676,14 @@ function Test-SsyPoolsDisks {
         $members = Get-SsyData 'Pools & Disks' 'Pool-Disks (Get-DcsPoolMember)' { Get-DcsPoolMember }
         $membersKnown = ($null -ne $members); if (-not $membersKnown) { $members = @() }
         $rows = foreach ($p in $script:Pools) {
-            if ("$($p.PoolStatus)" -ne 'Running') { Add-SsyCheck 'Pools & Disks' 'Pool-Status' $p.ExtendedCaption 'Kritisch' "Status: $($p.PoolStatus)" 'Pool-Disks und Backend prüfen' }
+            if ("$($p.PoolStatus)" -ne 'Running') { Add-SsyCheck 'Pools & Disks' 'Pool-Status' $p.ExtendedCaption 'Kritisch' "Status: $($p.PoolStatus)" (L 'Pool-Disks und Backend prüfen' 'Check the pool disks and backend') }
             else { Add-SsyCheck 'Pools & Disks' 'Pool-Status' $p.ExtendedCaption 'OK' 'Running' }
-            if ("$($p.PoolMode)" -and "$($p.PoolMode)" -ne 'ReadWrite') { Add-SsyCheck 'Pools & Disks' 'Pool-Modus' $p.ExtendedCaption 'Warnung' "Modus: $($p.PoolMode)" 'Pool ist nicht beschreibbar - Ursache prüfen' }
+            if ("$($p.PoolMode)" -and "$($p.PoolMode)" -ne 'ReadWrite') { Add-SsyCheck 'Pools & Disks' 'Pool-Modus' $p.ExtendedCaption 'Warnung' (L "Modus: $($p.PoolMode)" "Mode: $($p.PoolMode)") (L 'Pool ist nicht beschreibbar - Ursache prüfen' 'Pool is not writable - find the cause') }
             $pc = Get-SsyPerf $p.Id
             $free = $null
             if ($pc -and $null -ne $pc.PercentAvailable) {
                 $free = [double]$pc.PercentAvailable
-                $txt = "$free % frei ($([math]::Round($pc.BytesAvailable/1GB,1)) GB von $([math]::Round($pc.BytesTotal/1GB,1)) GB)"
+                $txt = (L "$free % frei ($([math]::Round($pc.BytesAvailable/1GB,1)) GB von $([math]::Round($pc.BytesTotal/1GB,1)) GB)" "$free % free ($([math]::Round($pc.BytesAvailable/1GB,1)) GB of $([math]::Round($pc.BytesTotal/1GB,1)) GB)")
                 $st = if ($free -le $script:T.PoolFreeCritPct) { 'Kritisch' } elseif ($free -le $script:T.PoolFreeWarnPct) { 'Warnung' } else { 'OK' }
                 # Passenden DataCore-Monitor "Available space of Disk Pool <Pool>" berücksichtigen: Sein Schwellwert ist beim Kunden
                 # eingestellt (z. B. 30 %). Sonst stünde "OK" neben einer Monitor-Warnung zum selben Pool (Feldtest).
@@ -598,36 +694,36 @@ function Test-SsyPoolsDisks {
                     if ("$($mon.State)" -notin 'Healthy', 'Undefined') {
                         $mst = if ("$($mon.State)" -match 'Critical|Error|Failed') { 'Kritisch' } else { 'Warnung' }
                         if (@{ OK = 0; Warnung = 2; Kritisch = 3 }[$mst] -gt @{ OK = 0; Warnung = 2; Kritisch = 3 }[$st]) { $st = $mst }
-                        $txt += "; DataCore-Monitor: $($mon.MessageText) (seit $($mon.TimeStamp))"
+                        $txt += (L "; DataCore-Monitor: $($mon.MessageText) (seit $($mon.TimeStamp))" "; DataCore monitor: $($mon.MessageText) (since $($mon.TimeStamp))")
                     }
                 }
-                $rec = switch ($st) { 'Kritisch' { 'Sofort Kapazität erweitern - voller Pool stoppt Schreibzugriffe' } 'Warnung' { 'Kapazitätserweiterung planen' } default { '' } }
+                $rec = switch ($st) { 'Kritisch' { (L 'Sofort Kapazität erweitern - voller Pool stoppt Schreibzugriffe' 'Expand capacity immediately - a full pool stops write access') } 'Warnung' { (L 'Kapazitätserweiterung planen' 'Plan a capacity expansion') } default { '' } }
                 Add-SsyCheck 'Pools & Disks' 'Freie Kapazität' $p.ExtendedCaption $st $txt $rec
-                if ($pc.BytesOverSubscribed -gt 0) { Add-SsyCheck 'Pools & Disks' 'Überbuchung' $p.ExtendedCaption 'Info' "$([math]::Round($pc.BytesOverSubscribed/1GB,1)) GB mehr vergeben als physisch vorhanden (Thin Provisioning)" 'Belegung regelmäßig beobachten' }
-            } else { Add-SsyCheck 'Pools & Disks' 'Freie Kapazität' $p.ExtendedCaption 'Info' 'Nicht prüfbar - Leistungszähler des Pools liefern keine Kapazitätswerte' 'Belegung in der DataCore-Konsole prüfen' }
+                if ($pc.BytesOverSubscribed -gt 0) { Add-SsyCheck 'Pools & Disks' 'Überbuchung' $p.ExtendedCaption 'Info' (L "$([math]::Round($pc.BytesOverSubscribed/1GB,1)) GB mehr vergeben als physisch vorhanden (Thin Provisioning)" "$([math]::Round($pc.BytesOverSubscribed/1GB,1)) GB more allocated than physically available (thin provisioning)") (L 'Belegung regelmäßig beobachten' 'Monitor the usage regularly') }
+            } else { Add-SsyCheck 'Pools & Disks' 'Freie Kapazität' $p.ExtendedCaption 'Info' (L 'Nicht prüfbar - Leistungszähler des Pools liefern keine Kapazitätswerte' 'Not checkable - the pool performance counters return no capacity values') (L 'Belegung in der DataCore-Konsole prüfen' 'Check the usage in the DataCore console') }
             $pm = @($members | Where-Object { "$($_.DiskPoolId)" -eq "$($p.Id)" })
-            foreach ($m in $pm | Where-Object { "$($_.MemberState)" -ne 'Healthy' }) { Add-SsyCheck 'Pools & Disks' 'Pool-Disk-Status' $m.ExtendedCaption 'Kritisch' "Status: $($m.MemberState)" 'Disk prüfen/ersetzen' }
+            foreach ($m in $pm | Where-Object { "$($_.MemberState)" -ne 'Healthy' }) { Add-SsyCheck 'Pools & Disks' 'Pool-Disk-Status' $m.ExtendedCaption 'Kritisch' "Status: $($m.MemberState)" (L 'Disk prüfen/ersetzen' 'Check/replace the disk') }
             $tiers = @($pm | ForEach-Object { $_.DiskTier } | Sort-Object -Unique)
-            if ($pm.Count -eq 1) { Add-SsyCheck 'Pools & Disks' 'Disks im Pool' $p.ExtendedCaption 'Info' 'Pool besteht aus nur einer Disk' 'Ausfallsicherheit hängt vollständig am Backend-RAID - sicherstellen, dass die Disk redundant ist' }
-            if ($p.AutoTieringEnabled -and $tiers.Count -gt 1) { Add-SsyCheck 'Pools & Disks' 'Auto-Tiering' $p.ExtendedCaption 'OK' "Aktiv über $($tiers.Count) Tiers ($($tiers -join ', '))" }
+            if ($pm.Count -eq 1) { Add-SsyCheck 'Pools & Disks' 'Disks im Pool' $p.ExtendedCaption 'Info' (L 'Pool besteht aus nur einer Disk' 'Pool consists of only one disk') (L 'Ausfallsicherheit hängt vollständig am Backend-RAID - sicherstellen, dass die Disk redundant ist' 'Resilience depends entirely on the backend RAID - make sure the disk is redundant') }
+            if ($p.AutoTieringEnabled -and $tiers.Count -gt 1) { Add-SsyCheck 'Pools & Disks' 'Auto-Tiering' $p.ExtendedCaption 'OK' (L "Aktiv über $($tiers.Count) Tiers ($($tiers -join ', '))" "Active across $($tiers.Count) tiers ($($tiers -join ', '))") }
             [pscustomobject]@{ Pool = $p.ExtendedCaption; Status = "$($p.PoolStatus)"; Typ = "$($p.Type)"; Chunk = "$($p.ChunkSize)"; Tiering = $p.AutoTieringEnabled; Tiers = ($tiers -join ','); Disks = $(if ($membersKnown) { $pm.Count } else { '?' })
                 Frei = $(if ($null -ne $free) { "$free %" }); Gesamt = $(if ($pc) { '{0:N1} GB' -f ($pc.BytesTotal / 1GB) }); Dedup = "$($p.DeduplicationState)"; Verschlüsselt = $p.HasEncryption }
         }
-        Add-SsyInventory 'Disk-Pools' $rows
+        Add-SsyInventory (L 'Disk-Pools' 'Disk pools') $rows
     }
     Invoke-SsyStep 'Pools & Disks' 'Physische Disks' {
         $rows = foreach ($d in $script:PDisks) {
             $srv = Get-SsyServerFromCaption $d.ExtendedCaption
             if ("$($d.Type)" -eq 'Pool' -or $d.PoolMemberId) {
-                if ("$($d.DiskStatus)" -ne 'Online') { Add-SsyCheck 'Pools & Disks' 'Disk-Status' $d.ExtendedCaption 'Kritisch' "Status: $($d.DiskStatus)" 'Disk/Pfad prüfen' }
-                if ("$($d.SmartStatus)" -match 'Fail|Bad|Critical|Predict') { Add-SsyCheck 'Pools & Disks' 'S.M.A.R.T.' $d.ExtendedCaption 'Kritisch' "SMART: $($d.SmartStatus)" 'Disk vorsorglich ersetzen' }
-                if ("$($d.PresenceStatus)" -ne 'Present') { Add-SsyCheck 'Pools & Disks' 'Disk vorhanden' $d.ExtendedCaption 'Kritisch' "Presence: $($d.PresenceStatus)" 'Disk fehlt - Verkabelung/Controller prüfen' }
+                if ("$($d.DiskStatus)" -ne 'Online') { Add-SsyCheck 'Pools & Disks' 'Disk-Status' $d.ExtendedCaption 'Kritisch' "Status: $($d.DiskStatus)" (L 'Disk/Pfad prüfen' 'Check the disk/path') }
+                if ("$($d.SmartStatus)" -match 'Fail|Bad|Critical|Predict') { Add-SsyCheck 'Pools & Disks' 'S.M.A.R.T.' $d.ExtendedCaption 'Kritisch' "SMART: $($d.SmartStatus)" (L 'Disk vorsorglich ersetzen' 'Replace the disk as a precaution') }
+                if ("$($d.PresenceStatus)" -ne 'Present') { Add-SsyCheck 'Pools & Disks' 'Disk vorhanden' $d.ExtendedCaption 'Kritisch' "Presence: $($d.PresenceStatus)" (L 'Disk fehlt - Verkabelung/Controller prüfen' 'Disk missing - check cabling/controller') }
             } elseif ("$($d.Type)" -notmatch 'Mirror|Client|Proxy|Remote|Replication|Witness|Rollback|Stream' -and -not $d.IsBootDisk -and -not $d.InUse -and -not $d.Partitioned -and "$($d.PresenceStatus)" -eq 'Present') {
-                Add-SsyCheck 'Pools & Disks' 'Ungenutzte Disk' $d.ExtendedCaption 'Info' "$(Format-SsyGB $d.Size) unpartitioniert und ungenutzt ($($d.BusType))" 'Bei Bedarf einem Pool hinzufügen'
+                Add-SsyCheck 'Pools & Disks' 'Ungenutzte Disk' $d.ExtendedCaption 'Info' (L "$(Format-SsyGB $d.Size) unpartitioniert und ungenutzt ($($d.BusType))" "$(Format-SsyGB $d.Size) unpartitioned and unused ($($d.BusType))") (L 'Bei Bedarf einem Pool hinzufügen' 'Add to a pool if needed')
             }
             [pscustomobject]@{ Disk = $d.Caption; Server = $srv; Typ = "$($d.Type)"; Größe = (Format-SsyGB $d.Size); Bus = "$($d.BusType)"; SSD = $d.IsSolidState; Status = "$($d.DiskStatus)"; SMART = "$($d.SmartStatus)"; Pool = [bool]$d.PoolMemberId; Inquiry = "$($d.InquiryData)".Trim() }
         }
-        Add-SsyInventory 'Physische Disks' $rows
+        Add-SsyInventory (L 'Physische Disks' 'Physical disks') $rows
     }
 }
 #endregion
@@ -642,37 +738,37 @@ function Test-SsyVirtualDisks {
             $mine = @($script:LDisks | Where-Object { "$($_.VirtualDiskId)" -eq "$($v.Id)" -and $script:OwnNames -contains (Get-SsyServerFromCaption $_.ExtendedCaption) })
             if (-not $mine.Count) { continue }   # vDisk gehört zu anderer Gruppe
             $ownVd["$($v.Id)"] = $true
-            if ("$($v.DiskStatus)" -ne 'Online') { Add-SsyCheck 'vDisks & Spiegel' 'vDisk-Status' $v.Caption 'Kritisch' "Status: $($v.DiskStatus)" 'Spiegelstatus, Logical Disks und Pools prüfen' }
+            if ("$($v.DiskStatus)" -ne 'Online') { Add-SsyCheck 'vDisks & Spiegel' 'vDisk-Status' $v.Caption 'Kritisch' "Status: $($v.DiskStatus)" (L 'Spiegelstatus, Logical Disks und Pools prüfen' 'Check the mirror state, logical disks and pools') }
             else { Add-SsyCheck 'vDisks & Spiegel' 'vDisk-Status' $v.Caption 'OK' "Online, $($v.Type), $sz" }
-            if ($v.Offline -or $v.Disabled) { Add-SsyCheck 'vDisks & Spiegel' 'vDisk deaktiviert' $v.Caption 'Warnung' "Offline=$($v.Offline) Disabled=$($v.Disabled)" 'Prüfen, ob gewollt' }
-            if ("$($v.Type)" -match 'NonMirrored|Single') { Add-SsyCheck 'Verfügbarkeit' 'Spiegelung' $v.Caption 'Info' 'vDisk ist nicht gespiegelt - fällt ihr Server aus, ist sie nicht erreichbar' 'Für produktive Daten gespiegelte vDisks verwenden' }
-            if ($v.WriteThrough) { Add-SsyCheck 'vDisks & Spiegel' 'Write-Through erzwungen' $v.Caption 'Warnung' 'vDisk arbeitet ohne Schreib-Cache' 'Prüfen, ob gewollt - kostet deutlich Latenz' }
-            if ((Test-SsyProp $v 'IsServed') -and -not $v.IsServed) { Add-SsyCheck 'vDisks & Spiegel' 'An Host ausgeliefert' $v.Caption 'Info' 'vDisk ist keinem Host zugeordnet' 'Ungenutzte vDisk? Ggf. löschen oder zuordnen' }
-            if ($v.ManualRecovery) { Add-SsyCheck 'vDisks & Spiegel' 'Manuelle Wiederherstellung' $v.Caption 'Info' 'Spiegel-Recovery muss manuell gestartet werden' 'Nach Ausfällen Recovery in der Konsole anstoßen' }
+            if ($v.Offline -or $v.Disabled) { Add-SsyCheck 'vDisks & Spiegel' 'vDisk deaktiviert' $v.Caption 'Warnung' "Offline=$($v.Offline) Disabled=$($v.Disabled)" (L 'Prüfen, ob gewollt' 'Check whether this is intended') }
+            if ("$($v.Type)" -match 'NonMirrored|Single') { Add-SsyCheck 'Verfügbarkeit' 'Spiegelung' $v.Caption 'Info' (L 'vDisk ist nicht gespiegelt - fällt ihr Server aus, ist sie nicht erreichbar' 'vDisk is not mirrored - if its server fails, it is unavailable') (L 'Für produktive Daten gespiegelte vDisks verwenden' 'Use mirrored vDisks for production data') }
+            if ($v.WriteThrough) { Add-SsyCheck 'vDisks & Spiegel' 'Write-Through erzwungen' $v.Caption 'Warnung' (L 'vDisk arbeitet ohne Schreib-Cache' 'vDisk runs without write cache') (L 'Prüfen, ob gewollt - kostet deutlich Latenz' 'Check whether this is intended - costs significant latency') }
+            if ((Test-SsyProp $v 'IsServed') -and -not $v.IsServed) { Add-SsyCheck 'vDisks & Spiegel' 'An Host ausgeliefert' $v.Caption 'Info' (L 'vDisk ist keinem Host zugeordnet' 'vDisk is not assigned to any host') (L 'Ungenutzte vDisk? Ggf. löschen oder zuordnen' 'Unused vDisk? Delete or assign it if appropriate') }
+            if ($v.ManualRecovery) { Add-SsyCheck 'vDisks & Spiegel' 'Manuelle Wiederherstellung' $v.Caption 'Info' (L 'Spiegel-Recovery muss manuell gestartet werden' 'Mirror recovery must be started manually') (L 'Nach Ausfällen Recovery in der Konsole anstoßen' 'Start the recovery in the console after failures') }
             foreach ($l in $mine) {
-                if ("$($l.Failure)" -and "$($l.Failure)" -ne 'Healthy') { Add-SsyCheck 'vDisks & Spiegel' 'Logical-Disk-Fehler' $l.ExtendedCaption 'Kritisch' "Failure: $($l.Failure)" 'Backend/Pool dieser Seite prüfen' }
-                if ("$($l.DataStatus)" -and "$($l.DataStatus)" -ne 'UpToDate') { Add-SsyCheck 'vDisks & Spiegel' 'Datenstand Spiegelseite' $l.ExtendedCaption 'Warnung' "DataStatus: $($l.DataStatus)" 'Spiegelseite ist nicht aktuell - Recovery/Resync prüfen' }
-                if ("$($l.PresenceStatus)" -ne 'Present') { Add-SsyCheck 'vDisks & Spiegel' 'Spiegelseite vorhanden' $l.ExtendedCaption 'Kritisch' "Presence: $($l.PresenceStatus)" 'Server/Pool dieser Seite prüfen' }
-                if ($l.MirrorAccessDisabled) { Add-SsyCheck 'vDisks & Spiegel' 'Spiegelzugriff' $l.ExtendedCaption 'Warnung' 'Spiegelzugriff deaktiviert' 'Prüfen, ob gewollt' }
-                if ($l.WitnessContactFailed) { Add-SsyCheck 'Verfügbarkeit' 'Witness erreichbar' $l.ExtendedCaption 'Warnung' 'Witness nicht erreichbar' 'Witness-Verbindung prüfen' }
+                if ("$($l.Failure)" -and "$($l.Failure)" -ne 'Healthy') { Add-SsyCheck 'vDisks & Spiegel' 'Logical-Disk-Fehler' $l.ExtendedCaption 'Kritisch' "Failure: $($l.Failure)" (L 'Backend/Pool dieser Seite prüfen' 'Check the backend/pool of this side') }
+                if ("$($l.DataStatus)" -and "$($l.DataStatus)" -ne 'UpToDate') { Add-SsyCheck 'vDisks & Spiegel' 'Datenstand Spiegelseite' $l.ExtendedCaption 'Warnung' "DataStatus: $($l.DataStatus)" (L 'Spiegelseite ist nicht aktuell - Recovery/Resync prüfen' 'Mirror side is not up to date - check recovery/resync') }
+                if ("$($l.PresenceStatus)" -ne 'Present') { Add-SsyCheck 'vDisks & Spiegel' 'Spiegelseite vorhanden' $l.ExtendedCaption 'Kritisch' "Presence: $($l.PresenceStatus)" (L 'Server/Pool dieser Seite prüfen' 'Check the server/pool of this side') }
+                if ($l.MirrorAccessDisabled) { Add-SsyCheck 'vDisks & Spiegel' 'Spiegelzugriff' $l.ExtendedCaption 'Warnung' (L 'Spiegelzugriff deaktiviert' 'Mirror access disabled') (L 'Prüfen, ob gewollt' 'Check whether this is intended') }
+                if ($l.WitnessContactFailed) { Add-SsyCheck 'Verfügbarkeit' 'Witness erreichbar' $l.ExtendedCaption 'Warnung' (L 'Witness nicht erreichbar' 'Witness not reachable') (L 'Witness-Verbindung prüfen' 'Check the witness connection') }
                 $pc = Get-SsyPerf $l.Id
-                if ($pc -and $pc.BytesToRecover -gt 0) { Add-SsyCheck 'vDisks & Spiegel' 'Spiegel-Resynchronisation' $l.ExtendedCaption 'Warnung' "Resync läuft: $([math]::Round($pc.BytesToRecover/1GB,2)) GB offen ($($pc.PercentRecovered) %)" 'Während des Resync ist die Redundanz eingeschränkt; Backend und Spiegelnetz sind zusätzlich belastet' }
+                if ($pc -and $pc.BytesToRecover -gt 0) { Add-SsyCheck 'vDisks & Spiegel' 'Spiegel-Resynchronisation' $l.ExtendedCaption 'Warnung' (L "Resync läuft: $([math]::Round($pc.BytesToRecover/1GB,2)) GB offen ($($pc.PercentRecovered) %)" "Resync running: $([math]::Round($pc.BytesToRecover/1GB,2)) GB outstanding ($($pc.PercentRecovered) %)") (L 'Während des Resync ist die Redundanz eingeschränkt; Backend und Spiegelnetz sind zusätzlich belastet' 'Redundancy is reduced during the resync; backend and mirror network carry extra load') }
             }
             [pscustomobject]@{ vDisk = $v.Caption; Typ = "$($v.Type)"; Größe = $sz; Status = "$($v.DiskStatus)"; Ausgeliefert = $v.IsServed; Profil = $profiles["$($v.StorageProfileId)"]; Recovery = "$($v.RecoveryPriority)"
                 WriteThrough = $v.WriteThrough; Seiten = (($mine | ForEach-Object { "$(Get-SsyServerFromCaption $_.ExtendedCaption):$($_.DataStatus)" }) -join ', ') }
         }
-        Add-SsyInventory 'Virtuelle Disks' $rows
+        Add-SsyInventory (L 'Virtuelle Disks' 'Virtual disks') $rows
         $mir = Get-SsyData 'vDisks & Spiegel' 'Spiegelbeziehungen (Get-DcsMirror)' { Get-DcsMirror }
-        if ($null -eq $mir) { Add-SsyCheck 'vDisks & Spiegel' 'Spiegelzustand' $script:Group.Caption 'Info' 'Nicht prüfbar - Spiegelbeziehungen konnten nicht gelesen werden (Datenstand je Seite siehe oben)' 'Spiegelstatus in der DataCore-Konsole prüfen'; $mir = @() }
+        if ($null -eq $mir) { Add-SsyCheck 'vDisks & Spiegel' 'Spiegelzustand' $script:Group.Caption 'Info' (L 'Nicht prüfbar - Spiegelbeziehungen konnten nicht gelesen werden (Datenstand je Seite siehe oben)' 'Not checkable - mirror relationships could not be read (data status per side see above)') (L 'Spiegelstatus in der DataCore-Konsole prüfen' 'Check the mirror state in the DataCore console'); $mir = @() }
         $mir = @($mir | Where-Object { -not "$($_.VirtualDiskId)" -or $ownVd.ContainsKey("$($_.VirtualDiskId)") })   # nur Spiegel dieser Gruppe
         foreach ($m in $mir) {
             $vd = $script:VDisks | Where-Object { "$($_.Id)" -eq "$($m.VirtualDiskId)" } | Select-Object -First 1
             $name = if ($vd) { $vd.Caption } else { $m.Caption }
             $rec = @("$($m.FirstRecovery)", "$($m.SecondRecovery)") | Where-Object { $_ -and $_ -notmatch '^(NoRecoveryNeeded|Undefined|None)$' }
-            if ("$($m.DataStatus)" -ne 'UpToDate') { Add-SsyCheck 'vDisks & Spiegel' 'Spiegelzustand' $name 'Warnung' "DataStatus: $($m.DataStatus)" 'Spiegel ist nicht synchron' }
-            elseif ($rec) { Add-SsyCheck 'vDisks & Spiegel' 'Spiegelzustand' $name 'Warnung' "Recovery: $($rec -join ', ')" 'Recovery läuft oder steht aus' }
+            if ("$($m.DataStatus)" -ne 'UpToDate') { Add-SsyCheck 'vDisks & Spiegel' 'Spiegelzustand' $name 'Warnung' "DataStatus: $($m.DataStatus)" (L 'Spiegel ist nicht synchron' 'Mirror is not in sync') }
+            elseif ($rec) { Add-SsyCheck 'vDisks & Spiegel' 'Spiegelzustand' $name 'Warnung' "Recovery: $($rec -join ', ')" (L 'Recovery läuft oder steht aus' 'Recovery is running or pending') }
         }
-        if ($mir.Count -and -not @($script:Checks.ToArray() | Where-Object { $_.Check -eq 'Spiegelzustand' }).Count) { Add-SsyCheck 'vDisks & Spiegel' 'Spiegelzustand' $script:Group.Caption 'OK' "$($mir.Count) Spiegelbeziehung(en) synchron" }
+        if ($mir.Count -and -not @($script:Checks.ToArray() | Where-Object { $_.Check -eq 'Spiegelzustand' }).Count) { Add-SsyCheck 'vDisks & Spiegel' 'Spiegelzustand' $script:Group.Caption 'OK' (L "$($mir.Count) Spiegelbeziehung(en) synchron" "$($mir.Count) mirror relationship(s) in sync") }
     }
 }
 
@@ -701,18 +797,18 @@ function Test-SsyFabric {
         foreach ($srvPair in @(for ($i = 0; $i -lt $script:OwnNames.Count; $i++) { for ($j = $i + 1; $j -lt $script:OwnNames.Count; $j++) { (@($script:OwnNames[$i], $script:OwnNames[$j]) | Sort-Object) -join ' <-> ' } })) {
             $p = @($pairs[$srvPair]); $up = @($p | Where-Object Connected); $down = @($p | Where-Object { -not $_.Connected })
             if (-not $p.Count) {
-                if ($mirrored) { Add-SsyCheck 'Spiegelstrecke' 'Spiegelpfade zwischen Servern' $srvPair 'Warnung' 'Keine Port-Verbindung zwischen diesen Servern gefunden' 'Spiegelpfade in der DataCore-Konsole prüfen (Ports mit Rolle Mirror, Zoning/Netz)' }
+                if ($mirrored) { Add-SsyCheck 'Spiegelstrecke' 'Spiegelpfade zwischen Servern' $srvPair 'Warnung' (L 'Keine Port-Verbindung zwischen diesen Servern gefunden' 'No port connection found between these servers') (L 'Spiegelpfade in der DataCore-Konsole prüfen (Ports mit Rolle Mirror, Zoning/Netz)' 'Check the mirror paths in the DataCore console (ports with role Mirror, zoning/network)') }
                 continue
             }
-            if (-not $up.Count) { Add-SsyCheck 'Spiegelstrecke' 'Spiegelpfade zwischen Servern' $srvPair 'Kritisch' "Kein Spiegelpfad verbunden ($($p.Count) konfiguriert)" 'Gespiegelte vDisks können nicht synchron bleiben - Spiegelports, Kabel/Zoning bzw. Netz sofort prüfen' }
-            elseif ($up.Count -lt 2) { Add-SsyCheck 'Spiegelstrecke' 'Spiegelpfade zwischen Servern' $srvPair 'Warnung' "Nur ein Spiegelpfad verbunden: $($up[0].Caption)" 'Zweiten Spiegelpfad über getrennte Karte und Switch/Fabric einrichten - fällt der eine aus, laufen die Spiegel nicht mehr synchron' }
-            else { Add-SsyCheck 'Spiegelstrecke' 'Spiegelpfade zwischen Servern' $srvPair 'OK' "$($up.Count) Spiegelpfade verbunden" }
-            foreach ($d in $down) { Add-SsyCheck 'Spiegelstrecke' 'Spiegelpfad getrennt' $d.Caption 'Warnung' 'Konfigurierte Port-Verbindung ist nicht verbunden' 'Port, Kabel/Zoning bzw. iSCSI-Anmeldung prüfen' }
+            if (-not $up.Count) { Add-SsyCheck 'Spiegelstrecke' 'Spiegelpfade zwischen Servern' $srvPair 'Kritisch' (L "Kein Spiegelpfad verbunden ($($p.Count) konfiguriert)" "No mirror path connected ($($p.Count) configured)") (L 'Gespiegelte vDisks können nicht synchron bleiben - Spiegelports, Kabel/Zoning bzw. Netz sofort prüfen' 'Mirrored vDisks cannot stay in sync - check mirror ports, cabling/zoning or network immediately') }
+            elseif ($up.Count -lt 2) { Add-SsyCheck 'Spiegelstrecke' 'Spiegelpfade zwischen Servern' $srvPair 'Warnung' (L "Nur ein Spiegelpfad verbunden: $($up[0].Caption)" "Only one mirror path connected: $($up[0].Caption)") (L 'Zweiten Spiegelpfad über getrennte Karte und Switch/Fabric einrichten - fällt der eine aus, laufen die Spiegel nicht mehr synchron' 'Set up a second mirror path over a separate NIC and switch/fabric - if the one path fails, the mirrors are no longer in sync') }
+            else { Add-SsyCheck 'Spiegelstrecke' 'Spiegelpfade zwischen Servern' $srvPair 'OK' (L "$($up.Count) Spiegelpfade verbunden" "$($up.Count) mirror paths connected") }
+            foreach ($d in $down) { Add-SsyCheck 'Spiegelstrecke' 'Spiegelpfad getrennt' $d.Caption 'Warnung' (L 'Konfigurierte Port-Verbindung ist nicht verbunden' 'Configured port connection is not connected') (L 'Port, Kabel/Zoning bzw. iSCSI-Anmeldung prüfen' 'Check the port, cabling/zoning or iSCSI login') }
         }
     }
     Invoke-SsyStep 'Netzwerk' 'Server-Ports' {
         foreach ($p in $script:Ports | Where-Object { $script:OwnIds -contains "$($_.HostId)" -and "$($_.PortType)" -match 'Fibre' -and "$($_.PortMode)" -ne 'Initiator' -and $_.ServerPortProperties -and "$($_.ServerPortProperties.Role)" -match 'Frontend|Mirror' }) {
-            if (-not $p.Connected) { Add-SsyCheck 'Netzwerk' 'FC-Port ohne Link' $p.ExtendedCaption 'Warnung' "Rolle $($p.ServerPortProperties.Role), nicht verbunden" 'Kabel, SFP und Switch-Port prüfen - oder Rolle entfernen, wenn der Port bewusst nicht genutzt wird' }
+            if (-not $p.Connected) { Add-SsyCheck 'Netzwerk' 'FC-Port ohne Link' $p.ExtendedCaption 'Warnung' (L "Rolle $($p.ServerPortProperties.Role), nicht verbunden" "Role $($p.ServerPortProperties.Role), not connected") (L 'Kabel, SFP und Switch-Port prüfen - oder Rolle entfernen, wenn der Port bewusst nicht genutzt wird' 'Check cable, SFP and switch port - or remove the role if the port is deliberately unused') }
         }
     }
 }
@@ -741,35 +837,35 @@ function Test-SsyVdiskPaths([string]$HostName, [string[]]$PortNames, $Vlun, [has
         $srvAct = @($g.Group | Where-Object { $_.Aktiv -and $_.Freigegeben } | ForEach-Object { $_.Server } | Sort-Object -Unique)
         $srvAll = @($g.Group | ForEach-Object { $_.Server } | Sort-Object -Unique)
         $o = "$HostName / $($g.Name)"
-        if ($act -eq 0) { Add-SsyCheck 'Host-Pfade' 'Aktive Pfade je vDisk' $o 'Kritisch' "0 von $tot Pfaden aktiv" 'Host erreicht die vDisk nicht: iSCSI-Sessions, Netz und Mapping prüfen' }
+        if ($act -eq 0) { Add-SsyCheck 'Host-Pfade' 'Aktive Pfade je vDisk' $o 'Kritisch' (L "0 von $tot Pfaden aktiv" "0 of $tot paths active") (L 'Host erreicht die vDisk nicht: iSCSI-Sessions, Netz und Mapping prüfen' 'Host cannot reach the vDisk: check iSCSI sessions, network and mapping') }
         elseif ($act -lt $tot) {
             $down = @($g.Group | Where-Object { -not ($_.Aktiv -and $_.Freigegeben) } | ForEach-Object { $_.Ziel })
-            Add-SsyCheck 'Host-Pfade' 'Aktive Pfade je vDisk' $o 'Warnung' "$act von $tot Pfaden aktiv; ohne Verbindung: $($down -join ', ')" 'Fehlende iSCSI-Sessions herstellen (Netz, Subnetze, VMkernel-Ports/Initiator-IPs, Discovery, Rescan)'
-        } else { Add-SsyCheck 'Host-Pfade' 'Aktive Pfade je vDisk' $o 'OK' "$act von $tot Pfaden aktiv" }
-        if ($srvAll.Count -ge 2 -and $srvAct.Count -lt 2) { Add-SsyCheck 'Verfügbarkeit' 'Host erreicht beide Spiegelseiten' $o 'Warnung' "Aktive Pfade nur zu: $($srvAct -join ', ')" 'Fällt dieser Server aus, verliert der Host die vDisk - Pfade zum zweiten Server herstellen' }
+            Add-SsyCheck 'Host-Pfade' 'Aktive Pfade je vDisk' $o 'Warnung' (L "$act von $tot Pfaden aktiv; ohne Verbindung: $($down -join ', ')" "$act of $tot paths active; not connected: $($down -join ', ')") (L 'Fehlende iSCSI-Sessions herstellen (Netz, Subnetze, VMkernel-Ports/Initiator-IPs, Discovery, Rescan)' 'Establish the missing iSCSI sessions (network, subnets, VMkernel ports/initiator IPs, discovery, rescan)')
+        } else { Add-SsyCheck 'Host-Pfade' 'Aktive Pfade je vDisk' $o 'OK' (L "$act von $tot Pfaden aktiv" "$act of $tot paths active") }
+        if ($srvAll.Count -ge 2 -and $srvAct.Count -lt 2) { Add-SsyCheck 'Verfügbarkeit' 'Host erreicht beide Spiegelseiten' $o 'Warnung' (L "Aktive Pfade nur zu: $($srvAct -join ', ')" "Active paths only to: $($srvAct -join ', ')") (L 'Fällt dieser Server aus, verliert der Host die vDisk - Pfade zum zweiten Server herstellen' 'If this server fails, the host loses the vDisk - establish paths to the second server') }
         elseif ($srvAll.Count -ge 2 -and $act -lt 4 -and $act -eq $srvAct.Count) { $singlePath += "$($g.Name)" }
     }
     if ($singlePath.Count) {
         $all = @($paths | ForEach-Object { $_.vDisk } | Sort-Object -Unique).Count
-        $which = if ($singlePath.Count -eq $all) { "alle $all vDisks" } else { "$($singlePath.Count) von $all vDisks: $($singlePath -join ', ')" }
-        Add-SsyCheck 'Host-Pfade' 'Pfade je Server' $HostName 'Info' "Je Server nur ein aktiver Pfad ($which)" 'Fällt der eine Port/die Karte/der Switch-Pfad zu einem Server aus, läuft der Host nur noch über den Spiegelpartner - ein zweiter Pfad je Server erhöht die Ausfallsicherheit'
+        $which = if ($singlePath.Count -eq $all) { (L "alle $all vDisks" "all $all vDisks") } else { (L "$($singlePath.Count) von $all vDisks: $($singlePath -join ', ')" "$($singlePath.Count) of $all vDisks: $($singlePath -join ', ')") }
+        Add-SsyCheck 'Host-Pfade' 'Pfade je Server' $HostName 'Info' (L "Je Server nur ein aktiver Pfad ($which)" "Only one active path per server ($which)") (L 'Fällt der eine Port/die Karte/der Switch-Pfad zu einem Server aus, läuft der Host nur noch über den Spiegelpartner - ein zweiter Pfad je Server erhöht die Ausfallsicherheit' 'If the one port/NIC/switch path to a server fails, the host runs only via the mirror partner - a second path per server improves resilience')
     }
-    Add-SsyInventory "Host-Pfade: $HostName" $paths
+    Add-SsyInventory (L "Host-Pfade: $HostName" "Host paths: $HostName") $paths
     , $paths
 }
 function Test-SsyHostPaths {
     Invoke-SsyStep 'Host-Pfade' 'Hosts' {
         $clients = Get-SsyData 'Host-Pfade' 'Hosts (Get-DcsClient)' { Get-DcsClient }
-        if ($null -eq $clients) { Add-SsyCheck 'Host-Pfade' 'Hosts' $script:Group.Caption 'Info' 'Nicht prüfbar - Hosts konnten nicht gelesen werden; Pfadprüfungen entfallen' 'Host-Pfade in der DataCore-Konsole prüfen'; return }
+        if ($null -eq $clients) { Add-SsyCheck 'Host-Pfade' 'Hosts' $script:Group.Caption 'Info' (L 'Nicht prüfbar - Hosts konnten nicht gelesen werden; Pfadprüfungen entfallen' 'Not checkable - hosts could not be read; path checks skipped') (L 'Host-Pfade in der DataCore-Konsole prüfen' 'Check the host paths in the DataCore console'); return }
         $vlun = @(Get-DcsVirtualLogicalUnit | Where-Object { "$($_.Type)" -eq 'Client' })
         $connected = @{}
         foreach ($pc in $script:PortConns) { if ($pc.Connected) { $connected["$($pc.Caption)"] = $pc } }
         foreach ($c in $clients) {
             $obj = $c.ExtendedCaption
-            if ("$($c.ConnectionState)" -and "$($c.ConnectionState)" -notmatch 'Connected') { Add-SsyCheck 'Host-Pfade' 'Host-Verbindung (vCenter)' $obj 'Warnung' "ConnectionState: $($c.ConnectionState)" 'Host im vCenter prüfen' }
-            if ($c.InMaintenanceMode) { Add-SsyCheck 'Host-Pfade' 'Host im Wartungsmodus' $obj 'Info' 'Host ist im Wartungsmodus' '' }
-            if ((Test-SsyProp $c 'MpioCapable') -and -not $c.MpioCapable) { Add-SsyCheck 'Host-Pfade' 'Multipathing' $obj 'Warnung' 'Host ist nicht als MPIO-fähig markiert' 'MPIO auf dem Host aktivieren und Host-Eigenschaft in DataCore setzen' }
-            if ($c.PSObject.Properties['AluaSupport'] -and -not $c.AluaSupport) { Add-SsyCheck 'Host-Pfade' 'ALUA' $obj 'Info' 'ALUA nicht aktiv' 'Für bevorzugte Pfade ALUA aktivieren (Host-Typ passend wählen)' }
+            if ("$($c.ConnectionState)" -and "$($c.ConnectionState)" -notmatch 'Connected') { Add-SsyCheck 'Host-Pfade' 'Host-Verbindung (vCenter)' $obj 'Warnung' "ConnectionState: $($c.ConnectionState)" (L 'Host im vCenter prüfen' 'Check the host in vCenter') }
+            if ($c.InMaintenanceMode) { Add-SsyCheck 'Host-Pfade' 'Host im Wartungsmodus' $obj 'Info' (L 'Host ist im Wartungsmodus' 'Host is in maintenance mode') '' }
+            if ((Test-SsyProp $c 'MpioCapable') -and -not $c.MpioCapable) { Add-SsyCheck 'Host-Pfade' 'Multipathing' $obj 'Warnung' (L 'Host ist nicht als MPIO-fähig markiert' 'Host is not marked as MPIO-capable') (L 'MPIO auf dem Host aktivieren und Host-Eigenschaft in DataCore setzen' 'Enable MPIO on the host and set the host property in DataCore') }
+            if ($c.PSObject.Properties['AluaSupport'] -and -not $c.AluaSupport) { Add-SsyCheck 'Host-Pfade' 'ALUA' $obj 'Info' (L 'ALUA nicht aktiv' 'ALUA not active') (L 'Für bevorzugte Pfade ALUA aktivieren (Host-Typ passend wählen)' 'Enable ALUA for preferred paths (choose a matching host type)') }
             $hpNames = @($script:Ports | Where-Object { "$($_.HostId)" -eq "$($c.Id)" } | ForEach-Object { $_.ExtendedCaption })
             $paths = Test-SsyVdiskPaths $c.Caption $hpNames $vlun $connected
             # Initiator-IPs des Hosts
@@ -786,9 +882,9 @@ function Test-SsyHostPaths {
                 }
             }
             $hostIps = @($hostIps | Sort-Object -Unique)
-            if ($hostIps.Count -eq 1 -and @($paths).Count -ge 2) { Add-SsyCheck 'Host-Pfade' 'Initiator-IPs des Hosts' $c.Caption 'Warnung' "Alle Sessions kommen von einer einzigen IP ($($hostIps[0]))" 'Zweiten iSCSI-Netzwerkport (z. B. VMkernel) im zweiten Netz anlegen, damit ein NIC-/Switch-Ausfall nicht alle Pfade trifft' }
+            if ($hostIps.Count -eq 1 -and @($paths).Count -ge 2) { Add-SsyCheck 'Host-Pfade' 'Initiator-IPs des Hosts' $c.Caption 'Warnung' (L "Alle Sessions kommen von einer einzigen IP ($($hostIps[0]))" "All sessions come from a single IP ($($hostIps[0]))") (L 'Zweiten iSCSI-Netzwerkport (z. B. VMkernel) im zweiten Netz anlegen, damit ein NIC-/Switch-Ausfall nicht alle Pfade trifft' 'Create a second iSCSI network port (e.g. VMkernel) in the second network so that a NIC/switch failure does not affect all paths') }
             elseif ($hostIps.Count -ge 2) { Add-SsyCheck 'Host-Pfade' 'Initiator-IPs des Hosts' $c.Caption 'OK' ($hostIps -join ', ') }
-            if ($cross) { Add-SsyCheck 'Host-Pfade' 'Sessions im passenden Subnetz' $c.Caption 'Warnung' "Sessions über Kreuz (Quelle nicht im Subnetz des Ziels): $($cross -join ', ')" 'Host-seitig jedem Netz einen eigenen iSCSI-Port mit passender Netzmaske geben' }
+            if ($cross) { Add-SsyCheck 'Host-Pfade' 'Sessions im passenden Subnetz' $c.Caption 'Warnung' (L "Sessions über Kreuz (Quelle nicht im Subnetz des Ziels): $($cross -join ', ')" "Crossed sessions (source not in the subnet of the target): $($cross -join ', ')") (L 'Host-seitig jedem Netz einen eigenen iSCSI-Port mit passender Netzmaske geben' 'On the host, give each network its own iSCSI port with a matching netmask') }
         }
         Add-SsyInventory 'Hosts' @($clients | ForEach-Object { [pscustomobject]@{ Host = $_.ExtendedCaption; Typ = "$($_.Type)"; Version = "$($_.Description)"; Status = "$($_.State)"; MPIO = $_.MpioCapable; ALUA = $_.AluaSupport; Pfadrichtlinie = "$($_.PathPolicy)" } })
         # Hyperkonvergent (HCI): vDisks werden an die DataCore-Server selbst ausgeliefert - der Initiator-Port gehört dem Server, nicht einem Host.
@@ -799,11 +895,11 @@ function Test-SsyHostPaths {
             $spNames = @($script:Ports | Where-Object { "$($_.HostId)" -eq "$($s.Id)" } | ForEach-Object { $_.ExtendedCaption })
             if (-not @($vlun | Where-Object { $spNames -contains (("$($_.Caption)" -split ' \| ')[0]) }).Count) { continue }
             $hci += $s.Caption
-            $null = Test-SsyVdiskPaths "$($s.Caption) (als Host)" $spNames $vlun $connected
+            $null = Test-SsyVdiskPaths "$($s.Caption) $(L '(als Host)' '(as host)')" $spNames $vlun $connected
         }
         if (-not $clients.Count) {
-            if ($hci.Count) { Add-SsyCheck 'Host-Pfade' 'Hosts' $script:Group.Caption 'OK' "Keine externen Hosts - vDisks werden an die DataCore-Server selbst ausgeliefert (hyperkonvergent): $($hci -join ', ')" }
-            else { Add-SsyCheck 'Host-Pfade' 'Hosts' $script:Group.Caption 'Info' 'Keine Hosts registriert' '' }
+            if ($hci.Count) { Add-SsyCheck 'Host-Pfade' 'Hosts' $script:Group.Caption 'OK' (L "Keine externen Hosts - vDisks werden an die DataCore-Server selbst ausgeliefert (hyperkonvergent): $($hci -join ', ')" "No external hosts - vDisks are served to the DataCore servers themselves (hyperconverged): $($hci -join ', ')") }
+            else { Add-SsyCheck 'Host-Pfade' 'Hosts' $script:Group.Caption 'Info' (L 'Keine Hosts registriert' 'No hosts registered') '' }
         }
     }
 }
@@ -813,8 +909,8 @@ function Test-SsyHostPaths {
 function Test-SsyProtection {
     Invoke-SsyStep 'Replikation & Schutz' 'Replikation' {
         $partners = @(Get-DcsServerGroup | Where-Object { -not $_.OurGroup })
-        if ($partners.Count -and -not $script:Repl.Count -and -not $script:ReplUnknown) { Add-SsyCheck 'Replikation & Schutz' 'Replikation eingerichtet' ($partners.Caption -join ', ') 'Info' 'Partnergruppe verbunden, aber keine Replikation' 'Replikation für schutzbedürftige vDisks anlegen' }
-        if (-not $partners.Count) { Add-SsyCheck 'Replikation & Schutz' 'Disaster Recovery' $script:Group.Caption 'Info' 'Keine Partnergruppe für Replikation' 'Für Standortausfälle Replikation an zweiten Standort erwägen' }
+        if ($partners.Count -and -not $script:Repl.Count -and -not $script:ReplUnknown) { Add-SsyCheck 'Replikation & Schutz' 'Replikation eingerichtet' ($partners.Caption -join ', ') 'Info' (L 'Partnergruppe verbunden, aber keine Replikation' 'Partner group connected, but no replication') (L 'Replikation für schutzbedürftige vDisks anlegen' 'Create replication for vDisks that need protection') }
+        if (-not $partners.Count) { Add-SsyCheck 'Replikation & Schutz' 'Disaster Recovery' $script:Group.Caption 'Info' (L 'Keine Partnergruppe für Replikation' 'No partner group for replication') (L 'Für Standortausfälle Replikation an zweiten Standort erwägen' 'Consider replication to a second site to cover site failures') }
         $rows = foreach ($r in $script:Repl) {
             $state = "$($r.ReplicationState)"; $fail = "$($r.FailureStatus)"; $xfer = "$($r.TransferStatus)"
             $pc = Get-SsyPerf $r.Id
@@ -822,26 +918,26 @@ function Test-SsyProtection {
             $init = if ($pc) { $pc.InitializationPercentage } else { $null }
             $toSend = if ($pc) { [math]::Round($pc.BytesToSend / 1MB, 1) } else { $null }
             $buf = if ($pc) { $pc.ReplicationBufferPercentFreeSpace } else { $null }
-            $txt = "Status: $state; Übertragung: $xfer; Fehler: $(if ($fail) { $fail } else { 'keine' })" + $(if ($null -ne $init -and $state -match 'Init') { "; Initialisierung $init %" }) + $(if ($toSend) { "; $toSend MB ausstehend" })
-            if ($r.Paused) { Add-SsyCheck 'Replikation & Schutz' 'Replikationsstatus' $r.Caption 'Warnung' "$txt; pausiert" 'Replikation fortsetzen, sonst wächst der Rückstand' }
-            elseif ($fail -and $fail -notmatch '^(None|Ok|NoFailure)$') { Add-SsyCheck 'Replikation & Schutz' 'Replikationsstatus' $r.Caption 'Warnung' $txt 'Verbindung zur Partnergruppe und Replikationspuffer prüfen' }
-            elseif ("$($r.InitializationFailureStatus)" -and "$($r.InitializationFailureStatus)" -ne 'NoFailure') { Add-SsyCheck 'Replikation & Schutz' 'Replikationsstatus' $r.Caption 'Warnung' "$txt; Initialisierungsfehler: $($r.InitializationFailureStatus)" 'Initialisierung neu starten' }
-            elseif ($state -match 'Init') { Add-SsyCheck 'Replikation & Schutz' 'Replikationsstatus' $r.Caption 'Info' $txt 'Erstkopie läuft - erzeugt zusätzliche Last auf Quelle und Netz; Ziel ist erst danach nutzbar' }
+            $txt = (L "Status: $state; Übertragung: $xfer; Fehler: $(if ($fail) { $fail } else { 'keine' })" "Status: $state; transfer: $xfer; failure: $(if ($fail) { $fail } else { 'none' })") + $(if ($null -ne $init -and $state -match 'Init') { L "; Initialisierung $init %" "; initialization $init %" }) + $(if ($toSend) { L "; $toSend MB ausstehend" "; $toSend MB pending" })
+            if ($r.Paused) { Add-SsyCheck 'Replikation & Schutz' 'Replikationsstatus' $r.Caption 'Warnung' (L "$txt; pausiert" "$txt; paused") (L 'Replikation fortsetzen, sonst wächst der Rückstand' 'Resume the replication, otherwise the lag grows') }
+            elseif ($fail -and $fail -notmatch '^(None|Ok|NoFailure)$') { Add-SsyCheck 'Replikation & Schutz' 'Replikationsstatus' $r.Caption 'Warnung' $txt (L 'Verbindung zur Partnergruppe und Replikationspuffer prüfen' 'Check the connection to the partner group and the replication buffer') }
+            elseif ("$($r.InitializationFailureStatus)" -and "$($r.InitializationFailureStatus)" -ne 'NoFailure') { Add-SsyCheck 'Replikation & Schutz' 'Replikationsstatus' $r.Caption 'Warnung' (L "$txt; Initialisierungsfehler: $($r.InitializationFailureStatus)" "$txt; initialization failure: $($r.InitializationFailureStatus)") (L 'Initialisierung neu starten' 'Restart the initialization') }
+            elseif ($state -match 'Init') { Add-SsyCheck 'Replikation & Schutz' 'Replikationsstatus' $r.Caption 'Info' $txt (L 'Erstkopie läuft - erzeugt zusätzliche Last auf Quelle und Netz; Ziel ist erst danach nutzbar' 'Initial copy running - creates extra load on source and network; the target is usable only afterwards') }
             else { Add-SsyCheck 'Replikation & Schutz' 'Replikationsstatus' $r.Caption 'OK' $txt }
-            if ($null -ne $lag -and $lag -gt $script:T.ReplLagWarnSec -and $state -notmatch 'Init') { Add-SsyCheck 'Replikation & Schutz' 'Replikationsrückstand' $r.Caption 'Warnung' "Zeitversatz $([math]::Round($lag/60,1)) min" 'Bandbreite zur DR-Seite und Puffer prüfen - bei Ausfall gingen diese Daten verloren' }
-            if ($null -ne $buf -and $buf -lt $script:T.ReplBufferWarnPct -and $r.IsActiveSide) { Add-SsyCheck 'Replikation & Schutz' 'Replikationspuffer' $r.Caption 'Warnung' "Nur $buf % frei" 'Puffer vergrößern oder Übertragung beschleunigen - voller Puffer stoppt die Replikation' }
-            if ("$($r.BackendStatus)" -and "$($r.BackendStatus)" -notmatch '^(Normal|NA|None|NotApplicable)$') { Add-SsyCheck 'Replikation & Schutz' 'Replikations-Backend' $r.Caption 'Warnung' "BackendStatus: $($r.BackendStatus)" 'Replikationspuffer-Datenträger prüfen' }
-            if ("$($r.TestModeStatus)" -and "$($r.TestModeStatus)" -ne 'Disabled') { Add-SsyCheck 'Replikation & Schutz' 'DR-Testmodus' $r.Caption 'Info' "Testmodus: $($r.TestModeStatus)" 'Testmodus nach dem DR-Test beenden' }
+            if ($null -ne $lag -and $lag -gt $script:T.ReplLagWarnSec -and $state -notmatch 'Init') { Add-SsyCheck 'Replikation & Schutz' 'Replikationsrückstand' $r.Caption 'Warnung' (L "Zeitversatz $([math]::Round($lag/60,1)) min" "Time lag $([math]::Round($lag/60,1)) min") (L 'Bandbreite zur DR-Seite und Puffer prüfen - bei Ausfall gingen diese Daten verloren' 'Check the bandwidth to the DR site and the buffer - this data would be lost in a failure') }
+            if ($null -ne $buf -and $buf -lt $script:T.ReplBufferWarnPct -and $r.IsActiveSide) { Add-SsyCheck 'Replikation & Schutz' 'Replikationspuffer' $r.Caption 'Warnung' (L "Nur $buf % frei" "Only $buf % free") (L 'Puffer vergrößern oder Übertragung beschleunigen - voller Puffer stoppt die Replikation' 'Enlarge the buffer or speed up the transfer - a full buffer stops the replication') }
+            if ("$($r.BackendStatus)" -and "$($r.BackendStatus)" -notmatch '^(Normal|NA|None|NotApplicable)$') { Add-SsyCheck 'Replikation & Schutz' 'Replikations-Backend' $r.Caption 'Warnung' "BackendStatus: $($r.BackendStatus)" (L 'Replikationspuffer-Datenträger prüfen' 'Check the replication buffer volume') }
+            if ("$($r.TestModeStatus)" -and "$($r.TestModeStatus)" -ne 'Disabled') { Add-SsyCheck 'Replikation & Schutz' 'DR-Testmodus' $r.Caption 'Info' (L "Testmodus: $($r.TestModeStatus)" "Test mode: $($r.TestModeStatus)") (L 'Testmodus nach dem DR-Test beenden' 'End test mode after the DR test') }
             if ($r.IsActiveSide -and $script:OwnIds -contains "$($r.FirstServerId)") {
                 $srv = $script:OwnServers | Where-Object { "$($_.Id)" -eq "$($r.FirstServerId)" } | Select-Object -First 1
                 $srvName = $srv.Caption
                 $bfRaw = Get-SsyData 'Replikation & Schutz' "Pufferordner $srvName (Get-DcsReplicationBufferFolder)" { Get-DcsReplicationBufferFolder -Server $srvName }
                 $bf = "$($bfRaw | Select-Object -First 1)".Trim()
-                if ($null -ne $bfRaw -and -not $bf) { Add-SsyCheck 'Replikation & Schutz' 'Replikationspuffer-Ordner' $srv.Caption 'Warnung' 'Kein Pufferordner gesetzt' 'Pufferordner auf eigenem, ausreichend großem Datenträger festlegen' }
+                if ($null -ne $bfRaw -and -not $bf) { Add-SsyCheck 'Replikation & Schutz' 'Replikationspuffer-Ordner' $srv.Caption 'Warnung' (L 'Kein Pufferordner gesetzt' 'No buffer folder set') (L 'Pufferordner auf eigenem, ausreichend großem Datenträger festlegen' 'Set the buffer folder on a separate, sufficiently large volume') }
             }
             [pscustomobject]@{ Replikation = $r.ExtendedCaption; Status = $state; Übertragung = $xfer; Fehler = $fail; Pausiert = $r.Paused; AktiveSeite = $r.IsActiveSide; Init = $init; AusstehendMB = $toSend; VersatzSek = $lag; PufferFrei = $buf }
         }
-        Add-SsyInventory 'Replikationen' $rows
+        Add-SsyInventory (L 'Replikationen' 'Replications') $rows
     }
     Invoke-SsyStep 'Replikation & Schutz' 'Snapshots & CDP' {
         $snaps = Get-SsyData 'Replikation & Schutz' 'Snapshots (Get-DcsSnapshot)' { Get-DcsSnapshot }
@@ -851,18 +947,18 @@ function Test-SsyProtection {
             $ts = $null
             foreach ($pn in 'TimeStamp', 'CreationTime', 'Created', 'CreationDate') { if ($s.PSObject.Properties[$pn] -and $s.$pn) { try { $ts = [datetime]$s.$pn } catch {}; if ($ts) { break } } }
             if (-not $ts) { $noTs += "$($s.Caption)"; continue }
-            if (((Get-SsyNow) - $ts).TotalDays -gt 14) { $old += "$($s.Caption) ($([int]((Get-SsyNow) - $ts).TotalDays) Tage)" }
+            if (((Get-SsyNow) - $ts).TotalDays -gt 14) { $old += "$($s.Caption) ($([int]((Get-SsyNow) - $ts).TotalDays) $(L 'Tage' 'days'))" }
         }
-        if ($old) { Add-SsyCheck 'Replikation & Schutz' 'Alte Snapshots' $script:Group.Caption 'Warnung' "Älter als 14 Tage: $($old -join ', ')" 'Alte Snapshots belegen Platz und kosten Leistung - löschen oder Zweck prüfen' }
-        if ($noTs) { Add-SsyCheck 'Tool' 'Snapshot-Alter' 'Replikation & Schutz' 'Info' "Für $($noTs.Count) Snapshot(s) kein Zeitstempel gefunden - Alter nicht prüfbar" 'Alter der Snapshots in der DataCore-Konsole prüfen' ("Eigenschaften des ersten Snapshots: " + (($snaps[0].PSObject.Properties.Name) -join ', ')) }
+        if ($old) { Add-SsyCheck 'Replikation & Schutz' 'Alte Snapshots' $script:Group.Caption 'Warnung' (L "Älter als 14 Tage: $($old -join ', ')" "Older than 14 days: $($old -join ', ')") (L 'Alte Snapshots belegen Platz und kosten Leistung - löschen oder Zweck prüfen' 'Old snapshots use space and cost performance - delete them or check their purpose') }
+        if ($noTs) { Add-SsyCheck 'Tool' 'Snapshot-Alter' 'Replikation & Schutz' 'Info' (L "Für $($noTs.Count) Snapshot(s) kein Zeitstempel gefunden - Alter nicht prüfbar" "No timestamp found for $($noTs.Count) snapshot(s) - age not checkable") (L 'Alter der Snapshots in der DataCore-Konsole prüfen' 'Check the snapshot age in the DataCore console') ((L "Eigenschaften des ersten Snapshots: " "Properties of the first snapshot: ") + (($snaps[0].PSObject.Properties.Name) -join ', ')) }
         $cdp = @($script:LDisks | Where-Object { "$($_.StreamState)" -and "$($_.StreamState)" -ne 'NotPresent' })
         $rb = Get-SsyData 'Replikation & Schutz' 'Rollbacks (Get-DcsRollback)' { Get-DcsRollback }
-        $rbTxt = if ($null -eq $rb) { $rb = @(); '? Rollback(s) (nicht lesbar)' } else { "$($rb.Count) Rollback(s)" }
-        $snTxt = if ($snapsKnown) { "$($snaps.Count) Snapshot(s)" } else { '? Snapshot(s) (nicht lesbar)' }
+        $rbTxt = if ($null -eq $rb) { $rb = @(); (L '? Rollback(s) (nicht lesbar)' '? rollback(s) (not readable)') } else { "$($rb.Count) Rollback(s)" }
+        $snTxt = if ($snapsKnown) { "$($snaps.Count) Snapshot(s)" } else { (L '? Snapshot(s) (nicht lesbar)' '? snapshot(s) (not readable)') }
         $st = if ($snaps.Count -or $cdp.Count) { 'OK' } else { 'Info' }
-        $rec = if (-not $snaps.Count -and -not $cdp.Count) { if ($snapsKnown) { 'Kein Schutz gegen logische Fehler/Ransomware innerhalb SANsymphony - Snapshots oder CDP für wichtige vDisks erwägen' } else { 'Snapshots in der DataCore-Konsole prüfen' } } else { '' }
-        Add-SsyCheck 'Replikation & Schutz' 'Snapshots/CDP/Rollbacks' $script:Group.Caption $st "$snTxt, $($cdp.Count) vDisk-Seite(n) mit CDP, $rbTxt" $rec
-        if ($rb.Count) { Add-SsyCheck 'Replikation & Schutz' 'Offene Rollbacks' $script:Group.Caption 'Info' "$($rb.Count) Rollback(s) vorhanden" 'Nicht mehr benötigte Rollbacks entfernen' }
+        $rec = if (-not $snaps.Count -and -not $cdp.Count) { if ($snapsKnown) { (L 'Kein Schutz gegen logische Fehler/Ransomware innerhalb SANsymphony - Snapshots oder CDP für wichtige vDisks erwägen' 'No protection against logical errors/ransomware within SANsymphony - consider snapshots or CDP for important vDisks') } else { (L 'Snapshots in der DataCore-Konsole prüfen' 'Check the snapshots in the DataCore console') } } else { '' }
+        Add-SsyCheck 'Replikation & Schutz' 'Snapshots/CDP/Rollbacks' $script:Group.Caption $st (L "$snTxt, $($cdp.Count) vDisk-Seite(n) mit CDP, $rbTxt" "$snTxt, $($cdp.Count) vDisk side(s) with CDP, $rbTxt") $rec
+        if ($rb.Count) { Add-SsyCheck 'Replikation & Schutz' 'Offene Rollbacks' $script:Group.Caption 'Info' (L "$($rb.Count) Rollback(s) vorhanden" "$($rb.Count) rollback(s) present") (L 'Nicht mehr benötigte Rollbacks entfernen' 'Remove rollbacks that are no longer needed') }
     }
 }
 
@@ -877,14 +973,14 @@ function Test-SsyMonitorsAlerts {
         # (Nicht über Porttyp/Rolle: Der Initiator-Port selbst trägt Typ iSCSI und Rolle Mirror - im 2. Feldtest blieb die Warnung deshalb.)
         $initConns = @($script:PortConns | Where-Object { "$($_.Caption)" -match 'Microsoft iSCSI Initiator' })
         $why = @()
-        if ($initConns.Count) { $why += "$($initConns.Count) Port-Verbindung(en) des Initiators konfiguriert: $((@($initConns | Select-Object -First 3 | ForEach-Object { $_.Caption })) -join '; ')" }
-        if ($script:Repl.Count) { $why += "$($script:Repl.Count) Replikation(en)" }
-        if ($script:ReplUnknown) { $why += 'Replikationen nicht lesbar' }
+        if ($initConns.Count) { $why += (L "$($initConns.Count) Port-Verbindung(en) des Initiators konfiguriert: $((@($initConns | Select-Object -First 3 | ForEach-Object { $_.Caption })) -join '; ')" "$($initConns.Count) port connection(s) of the initiator configured: $((@($initConns | Select-Object -First 3 | ForEach-Object { $_.Caption })) -join '; ')") }
+        if ($script:Repl.Count) { $why += (L "$($script:Repl.Count) Replikation(en)" "$($script:Repl.Count) replication(s)") }
+        if ($script:ReplUnknown) { $why += (L 'Replikationen nicht lesbar' 'Replications not readable') }
         $initiatorUnused = -not $why.Count
         foreach ($mo in $bad) {
             $st = if ("$($mo.State)" -match 'Critical|Error|Failed') { 'Kritisch' } else { 'Warnung' }
             if ($initiatorUnused -and "$($mo.ExtendedCaption)" -match 'Microsoft iSCSI Initiator' -and "$($mo.Caption)" -match 'Connection' -and "$($mo.MessageText)" -match 'Not.?connected') {
-                Add-SsyCheck 'Monitore & Alarme' $mo.Caption $mo.ExtendedCaption 'Info' "$($mo.MessageText) (seit $($mo.TimeStamp)) - der Microsoft-iSCSI-Initiator wird hier nicht genutzt (keine Spiegel-/Replikationspfade über iSCSI)" 'Erwartbar, kein Handlungsbedarf - wird der Initiator später für Spiegel oder Replikation gebraucht, muss er verbunden sein'
+                Add-SsyCheck 'Monitore & Alarme' $mo.Caption $mo.ExtendedCaption 'Info' (L "$($mo.MessageText) (seit $($mo.TimeStamp)) - der Microsoft-iSCSI-Initiator wird hier nicht genutzt (keine Spiegel-/Replikationspfade über iSCSI)" "$($mo.MessageText) (since $($mo.TimeStamp)) - the Microsoft iSCSI initiator is not used here (no mirror/replication paths over iSCSI)") (L 'Erwartbar, kein Handlungsbedarf - wird der Initiator später für Spiegel oder Replikation gebraucht, muss er verbunden sein' 'Expected, no action needed - if the initiator is later needed for mirrors or replication, it must be connected')
                 continue
             }
             # Monitor eines Server-Ports? (z. B. "State of Server iSCSI Port Server iSCSI Port 13 on SRV2") - längste passende Port-Bezeichnung
@@ -894,15 +990,15 @@ function Test-SsyMonitorsAlerts {
             # Port ohne Rolle (weder Frontend noch Mirror) trägt keinen Verkehr - "Link down" dort ist kein Verfügbarkeitsrisiko (Feldtest iSCSI-HCI:
             # ungenutzte 1-GbE-Karte ohne Kabel machte den ganzen Cluster rot)
             if ($port -and $role -eq 'None' -and "$($port.PortMode)" -ne 'Initiator') {
-                Add-SsyCheck 'Monitore & Alarme' $chk $mo.ExtendedCaption 'Info' "$($mo.MessageText) (seit $($mo.TimeStamp)) - Port ohne Rolle, wird von DataCore nicht genutzt" 'Kein Einfluss auf Spiegel oder Hosts. Bleibt der Port dauerhaft ungenutzt, in der DataCore-Konsole deaktivieren; soll er genutzt werden, Kabel/Switch-Port prüfen und Rolle zuweisen'
+                Add-SsyCheck 'Monitore & Alarme' $chk $mo.ExtendedCaption 'Info' (L "$($mo.MessageText) (seit $($mo.TimeStamp)) - Port ohne Rolle, wird von DataCore nicht genutzt" "$($mo.MessageText) (since $($mo.TimeStamp)) - port without role, not used by DataCore") (L 'Kein Einfluss auf Spiegel oder Hosts. Bleibt der Port dauerhaft ungenutzt, in der DataCore-Konsole deaktivieren; soll er genutzt werden, Kabel/Switch-Port prüfen und Rolle zuweisen' 'No impact on mirrors or hosts. If the port stays unused, disable it in the DataCore console; if it is to be used, check cable/switch port and assign a role')
                 continue
             }
-            $rec = if ($port -and $role -match 'Frontend|Mirror') { "Port wird als $role genutzt - Kabel, Switch-Port, NIC/HBA und Port-Status in der DataCore-Konsole prüfen" } else { 'Siehe DataCore-Konsole, Bereich Monitore' }
-            $det = if ("$($mo.ExtendedCaption)" -match 'Microsoft iSCSI Initiator') { "Initiator gilt als genutzt: $($why -join '; ')" } else { '' }
-            Add-SsyCheck 'Monitore & Alarme' $chk $mo.ExtendedCaption $st "$($mo.MessageText) (seit $($mo.TimeStamp))" $rec $det
+            $rec = if ($port -and $role -match 'Frontend|Mirror') { (L "Port wird als $role genutzt - Kabel, Switch-Port, NIC/HBA und Port-Status in der DataCore-Konsole prüfen" "Port is used as $role - check cable, switch port, NIC/HBA and port status in the DataCore console") } else { (L 'Siehe DataCore-Konsole, Bereich Monitore' 'See the DataCore console, Monitors section') }
+            $det = if ("$($mo.ExtendedCaption)" -match 'Microsoft iSCSI Initiator') { (L "Initiator gilt als genutzt: $($why -join '; ')" "Initiator counts as used: $($why -join '; ')") } else { '' }
+            Add-SsyCheck 'Monitore & Alarme' $chk $mo.ExtendedCaption $st (L "$($mo.MessageText) (seit $($mo.TimeStamp))" "$($mo.MessageText) (since $($mo.TimeStamp))") $rec $det
         }
         $covered = @($mons | Where-Object { "$($_.State)" -notin 'Healthy', 'Undefined' -and $script:CoveredMonitors.ContainsKey("$($_.ExtendedCaption)") }).Count
-        Add-SsyCheck 'Monitore & Alarme' 'DataCore-Monitore' $script:Group.Caption 'OK' "$(@($mons | Where-Object { "$($_.State)" -eq 'Healthy' }).Count) gesund, $($bad.Count) auffällig$(if ($covered) { ", $covered weitere bei der zugehörigen Prüfung bewertet (z. B. Pool-Kapazität)" })"
+        Add-SsyCheck 'Monitore & Alarme' 'DataCore-Monitore' $script:Group.Caption 'OK' (L "$(@($mons | Where-Object { "$($_.State)" -eq 'Healthy' }).Count) gesund, $($bad.Count) auffällig$(if ($covered) { ", $covered weitere bei der zugehörigen Prüfung bewertet (z. B. Pool-Kapazität)" })" "$(@($mons | Where-Object { "$($_.State)" -eq 'Healthy' }).Count) healthy, $($bad.Count) with issues$(if ($covered) { ", $covered more assessed by the related check (e.g. pool capacity)" })")
     }
     Invoke-SsyStep 'Monitore & Alarme' 'Alarme' {
         $since = (Get-SsyNow).ToUniversalTime().AddHours(-$script:T.AlertHours)
@@ -911,30 +1007,30 @@ function Test-SsyMonitorsAlerts {
         $err = @($al | Where-Object { "$($_.Level)" -eq 'Error' }); $warn = @($al | Where-Object { "$($_.Level)" -eq 'Warning' })
         $top = @($err | Group-Object { Get-SsyShort (($_.MessageText -replace '\d+', '#')) 80 } | Sort-Object Count -Descending | Select-Object -First 4 | ForEach-Object { "$($_.Count)× $($_.Name)" })
         $st = if ($err.Count) { 'Warnung' } elseif ($warn.Count) { 'Info' } else { 'OK' }
-        Add-SsyCheck 'Monitore & Alarme' "Alarme letzte $($script:T.AlertHours) h" $script:Group.Caption $st "$($err.Count) Fehler, $($warn.Count) Warnungen" $(if ($err.Count) { 'Häufigste Fehler prüfen (Details)' }) ($top -join "`r`n")
+        Add-SsyCheck 'Monitore & Alarme' "Alarme letzte $($script:T.AlertHours) h" $script:Group.Caption $st (L "$($err.Count) Fehler, $($warn.Count) Warnungen" "$($err.Count) errors, $($warn.Count) warnings") $(if ($err.Count) { (L 'Häufigste Fehler prüfen (Details)' 'Check the most frequent errors (details)') }) ($top -join "`r`n")
         $lic = @($al | Where-Object { $_.MessageText -match 'licen' -and "$($_.Level)" -eq 'Error' })
         if ($lic.Count) {
             # Alte Meldungen nur dann kritisch werten, wenn die Lizenz jetzt noch ein Problem hat
             $g = $script:Group; $why = @()
-            if ($g.OutOfCompliance) { $why += 'Gruppe außerhalb der Lizenzbedingungen' }
+            if ($g.OutOfCompliance) { $why += (L 'Gruppe außerhalb der Lizenzbedingungen' 'Group out of license compliance') }
             $exp = $g.NextExpirationDate
-            if ($exp -and ([datetime]$exp).Year -gt 2000 -and ([datetime]$exp) -lt (Get-SsyNow)) { $why += "Lizenz abgelaufen am $(([datetime]$exp).ToString('dd.MM.yyyy'))" }
+            if ($exp -and ([datetime]$exp).Year -gt 2000 -and ([datetime]$exp) -lt (Get-SsyNow)) { $why += (L "Lizenz abgelaufen am $(([datetime]$exp).ToString('dd.MM.yyyy'))" "License expired on $(Get-SsyDateText $exp)") }
             foreach ($s in $script:OwnServers) {
-                if ($s.OutOfCompliance) { $why += "$($s.Caption) außerhalb der Lizenzbedingungen" }
-                if ($s.LicenseExceeded) { $why += "$($s.Caption) Lizenzkapazität überschritten" }
-                if ("$($s.State)" -ne 'Online') { $why += "$($s.Caption) nicht online ($($s.State))" }
+                if ($s.OutOfCompliance) { $why += (L "$($s.Caption) außerhalb der Lizenzbedingungen" "$($s.Caption) out of license compliance") }
+                if ($s.LicenseExceeded) { $why += (L "$($s.Caption) Lizenzkapazität überschritten" "$($s.Caption) license capacity exceeded") }
+                if ("$($s.State)" -ne 'Online') { $why += (L "$($s.Caption) nicht online ($($s.State))" "$($s.Caption) not online ($($s.State))") }
             }
             $last = ($lic | Sort-Object { [datetime]$_.TimeStamp } -Descending | Select-Object -First 1)
-            $lastTxt = ([datetime]$last.TimeStamp).ToLocalTime().ToString('dd.MM.yyyy HH:mm')
-            $base = "$($lic.Count) Lizenz-Fehlermeldungen in $($script:T.AlertHours) h (letzte $lastTxt), z. B.: $(Get-SsyShort $last.MessageText 120)"
+            $lastTxt = ([datetime]$last.TimeStamp).ToLocalTime().ToString((L 'dd.MM.yyyy HH:mm' 'yyyy-MM-dd HH:mm'))
+            $base = (L "$($lic.Count) Lizenz-Fehlermeldungen in $($script:T.AlertHours) h (letzte $lastTxt), z. B.: $(Get-SsyShort $last.MessageText 120)" "$($lic.Count) license error messages in $($script:T.AlertHours) h (last $lastTxt), e.g.: $(Get-SsyShort $last.MessageText 120)")
             if ($why.Count) {
-                Add-SsyCheck 'Lizenz & Software' 'Lizenz-Alarme' $g.Caption 'Kritisch' "$base - aktuell: $($why -join '; ')" 'Lizenz sofort prüfen/erneuern - abgelaufene Lizenz deaktiviert Server'
+                Add-SsyCheck 'Lizenz & Software' 'Lizenz-Alarme' $g.Caption 'Kritisch' (L "$base - aktuell: $($why -join '; ')" "$base - currently: $($why -join '; ')") (L 'Lizenz sofort prüfen/erneuern - abgelaufene Lizenz deaktiviert Server' 'Check/renew the license immediately - an expired license disables servers')
             } else {
-                Add-SsyCheck 'Lizenz & Software' 'Lizenz-Alarme' $g.Caption 'Info' "$base - aktuelle Lizenz ist gültig ($($g.LicenseType)), alle Server online" 'Lizenz ist inzwischen gültig - Meldungen vermutlich vor der Erneuerung entstanden; nur prüfen, falls neue hinzukommen'
+                Add-SsyCheck 'Lizenz & Software' 'Lizenz-Alarme' $g.Caption 'Info' (L "$base - aktuelle Lizenz ist gültig ($($g.LicenseType)), alle Server online" "$base - current license is valid ($($g.LicenseType)), all servers online") (L 'Lizenz ist inzwischen gültig - Meldungen vermutlich vor der Erneuerung entstanden; nur prüfen, falls neue hinzukommen' 'License is now valid - messages probably date from before the renewal; check only if new ones appear')
             }
         }
         $ack = @($alAll | Where-Object { $_.NeedsAcknowledge })
-        if ($ack.Count) { Add-SsyCheck 'Monitore & Alarme' 'Unbestätigte Alarme' $script:Group.Caption 'Info' "$($ack.Count) Alarm(e) warten auf Bestätigung" 'In der Konsole prüfen und bestätigen' }
+        if ($ack.Count) { Add-SsyCheck 'Monitore & Alarme' 'Unbestätigte Alarme' $script:Group.Caption 'Info' (L "$($ack.Count) Alarm(e) warten auf Bestätigung" "$($ack.Count) alert(s) waiting for acknowledgement") (L 'In der Konsole prüfen und bestätigen' 'Check and acknowledge in the console') }
     }
 }
 #endregion
@@ -990,14 +1086,14 @@ function Test-SsyHostOs {
             $s = Get-Service -Name $svc.N -ErrorAction SilentlyContinue
             if (-not $s) { continue }
             if ($svc.N -eq 'VMTools' -and -not $script:IsVm) { continue }
-            if ("$($s.Status)" -ne 'Running') { Add-SsyCheck 'Windows' "Dienst $($svc.D)" $me $svc.C "Status: $($s.Status), Starttyp $($s.StartType)" 'Dienst starten und Ereignisprotokoll prüfen' }
-            else { Add-SsyCheck 'Windows' "Dienst $($svc.D)" $me 'OK' 'läuft' }
+            if ("$($s.Status)" -ne 'Running') { Add-SsyCheck 'Windows' "Dienst $($svc.D)" $me $svc.C (L "Status: $($s.Status), Starttyp $($s.StartType)" "Status: $($s.Status), start type $($s.StartType)") (L 'Dienst starten und Ereignisprotokoll prüfen' 'Start the service and check the event log') }
+            else { Add-SsyCheck 'Windows' "Dienst $($svc.D)" $me 'OK' (L 'läuft' 'running') }
         }
     }
     Invoke-SsyStep 'Windows' 'Energieoptionen' {
         $line = (powercfg /getactivescheme) | Out-String
-        if ($line -match '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c|e9a42b02-d5df-448d-aa00-03f14749eb61') { Add-SsyCheck 'Windows' 'Energiesparplan' $me 'OK' 'Höchstleistung' }
-        else { Add-SsyCheck 'Windows' 'Energiesparplan' $me 'Warnung' ($line.Trim() -replace '^.*\(', '(') 'Energiesparplan Höchstleistung aktivieren (DataCore-Empfehlung)' }
+        if ($line -match '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c|e9a42b02-d5df-448d-aa00-03f14749eb61') { Add-SsyCheck 'Windows' 'Energiesparplan' $me 'OK' (L 'Höchstleistung' 'High performance') }
+        else { Add-SsyCheck 'Windows' 'Energiesparplan' $me 'Warnung' ($line.Trim() -replace '^.*\(', '(') (L 'Energiesparplan Höchstleistung aktivieren (DataCore-Empfehlung)' 'Activate the High performance power plan (DataCore recommendation)') }
     }
     Invoke-SsyStep 'Windows' 'CPU' {
         $cs = Get-CimInstance Win32_ComputerSystem
@@ -1005,37 +1101,37 @@ function Test-SsyHostOs {
         $samples = 1..3 | ForEach-Object { (Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'").PercentProcessorTime; Start-Sleep -Milliseconds 700 }
         $avg = [math]::Round(($samples | Measure-Object -Average).Average, 0)
         $poller = $null; if ($script:LocalServer) { $pc = Get-SsyPerf $script:LocalServer.Id; if ($pc) { $poller = $pc.PollerDedicatedCPUs } }
-        $txt = "$n logische CPUs, Auslastung $avg %"
+        $txt = (L "$n logische CPUs, Auslastung $avg %" "$n logical CPUs, load $avg %")
         if ($poller) {
             $rest = $n - $poller
             $est = if ($rest -gt 0) { [math]::Round([math]::Max(0, ($avg * $n - 100 * $poller) / $rest), 0) } else { 100 }
-            $txt += "; $poller für DataCore-Poller reserviert, geschätzte Last der übrigen CPUs ~$est %"
-            if ($rest -lt 2) { Add-SsyCheck 'Windows' 'CPU-Ausstattung' $me 'Warnung' $txt 'Mehr CPUs zuweisen - für Windows bleiben zu wenige übrig' }
-            elseif ($est -ge $script:T.CpuWarnPct) { Add-SsyCheck 'Windows' 'CPU-Auslastung' $me 'Warnung' $txt 'CPU-Engpass: mehr CPUs zuweisen oder Last (Replikations-Erstkopie, Dedup/Kompression) reduzieren' }
+            $txt += (L "; $poller für DataCore-Poller reserviert, geschätzte Last der übrigen CPUs ~$est %" "; $poller reserved for DataCore pollers, estimated load of the remaining CPUs ~$est %")
+            if ($rest -lt 2) { Add-SsyCheck 'Windows' 'CPU-Ausstattung' $me 'Warnung' $txt (L 'Mehr CPUs zuweisen - für Windows bleiben zu wenige übrig' 'Assign more CPUs - too few are left for Windows') }
+            elseif ($est -ge $script:T.CpuWarnPct) { Add-SsyCheck 'Windows' 'CPU-Auslastung' $me 'Warnung' $txt (L 'CPU-Engpass: mehr CPUs zuweisen oder Last (Replikations-Erstkopie, Dedup/Kompression) reduzieren' 'CPU bottleneck: assign more CPUs or reduce load (initial replication copy, dedup/compression)') }
             else { Add-SsyCheck 'Windows' 'CPU-Auslastung' $me 'OK' $txt }
-        } elseif ($avg -ge $script:T.CpuWarnPct) { Add-SsyCheck 'Windows' 'CPU-Auslastung' $me 'Warnung' $txt 'CPU-Engpass prüfen' } else { Add-SsyCheck 'Windows' 'CPU-Auslastung' $me 'OK' $txt }
+        } elseif ($avg -ge $script:T.CpuWarnPct) { Add-SsyCheck 'Windows' 'CPU-Auslastung' $me 'Warnung' $txt (L 'CPU-Engpass prüfen' 'Check for a CPU bottleneck') } else { Add-SsyCheck 'Windows' 'CPU-Auslastung' $me 'OK' $txt }
     }
     Invoke-SsyStep 'Windows' 'System' {
         $os = Get-CimInstance Win32_OperatingSystem
         $up = (Get-Date) - $os.LastBootUpTime
-        if ($up.TotalDays -gt $script:T.UptimeInfoDays) { Add-SsyCheck 'Windows' 'Laufzeit seit Neustart' $me 'Info' "$([int]$up.TotalDays) Tage" 'Lange Laufzeit deutet auf ausstehende Updates hin - Patchstand prüfen' }
-        else { Add-SsyCheck 'Windows' 'Laufzeit seit Neustart' $me 'OK' "$([int]$up.TotalDays) Tage, $($up.Hours) h" }
+        if ($up.TotalDays -gt $script:T.UptimeInfoDays) { Add-SsyCheck 'Windows' 'Laufzeit seit Neustart' $me 'Info' (L "$([int]$up.TotalDays) Tage" "$([int]$up.TotalDays) days") (L 'Lange Laufzeit deutet auf ausstehende Updates hin - Patchstand prüfen' 'Long uptime suggests pending updates - check the patch level') }
+        else { Add-SsyCheck 'Windows' 'Laufzeit seit Neustart' $me 'OK' (L "$([int]$up.TotalDays) Tage, $($up.Hours) h" "$([int]$up.TotalDays) days, $($up.Hours) h") }
         $d = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'"
-        $pct = [math]::Round(100 * $d.FreeSpace / $d.Size, 1); $txt = "$([math]::Round($d.FreeSpace/1GB,1)) GB frei ($pct %)"
-        if ($pct -lt $script:T.SysFreeWarnPct) { Add-SsyCheck 'Windows' 'Freier Platz C:' $me 'Warnung' $txt 'Platz schaffen - Logs, Support-Bundles und Updates brauchen Raum' } else { Add-SsyCheck 'Windows' 'Freier Platz C:' $me 'OK' $txt }
+        $pct = [math]::Round(100 * $d.FreeSpace / $d.Size, 1); $txt = (L "$([math]::Round($d.FreeSpace/1GB,1)) GB frei ($pct %)" "$([math]::Round($d.FreeSpace/1GB,1)) GB free ($pct %)")
+        if ($pct -lt $script:T.SysFreeWarnPct) { Add-SsyCheck 'Windows' 'Freier Platz C:' $me 'Warnung' $txt (L 'Platz schaffen - Logs, Support-Bundles und Updates brauchen Raum' 'Free up space - logs, support bundles and updates need room') } else { Add-SsyCheck 'Windows' 'Freier Platz C:' $me 'OK' $txt }
         $pending = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
-        if ($pending) { Add-SsyCheck 'Windows' 'Ausstehender Neustart' $me 'Info' 'Windows wartet auf einen Neustart' 'Neustart geplant durchführen (vorher Spiegel prüfen, Server in der Konsole stoppen)' }
-        else { Add-SsyCheck 'Windows' 'Ausstehender Neustart' $me 'OK' 'keiner' }
+        if ($pending) { Add-SsyCheck 'Windows' 'Ausstehender Neustart' $me 'Info' (L 'Windows wartet auf einen Neustart' 'Windows is waiting for a reboot') (L 'Neustart geplant durchführen (vorher Spiegel prüfen, Server in der Konsole stoppen)' 'Perform a planned reboot (check the mirrors first, stop the server in the console)') }
+        else { Add-SsyCheck 'Windows' 'Ausstehender Neustart' $me 'OK' (L 'keiner' 'none') }
         $pf = @(Get-CimInstance Win32_PageFileUsage -ErrorAction SilentlyContinue)
-        if (-not $pf.Count) { Add-SsyCheck 'Windows' 'Auslagerungsdatei' $me 'Info' 'Keine Auslagerungsdatei' 'Für Speicherabbilder bei Abstürzen eine Auslagerungsdatei auf C: vorsehen' }
+        if (-not $pf.Count) { Add-SsyCheck 'Windows' 'Auslagerungsdatei' $me 'Info' (L 'Keine Auslagerungsdatei' 'No page file') (L 'Für Speicherabbilder bei Abstürzen eine Auslagerungsdatei auf C: vorsehen' 'Provide a page file on C: for crash dumps') }
         $hf = Get-HotFix -ErrorAction SilentlyContinue | Where-Object InstalledOn | Sort-Object InstalledOn -Descending | Select-Object -First 1
-        if ($hf) { $age = [int]((Get-Date) - $hf.InstalledOn).TotalDays; Add-SsyCheck 'Windows' 'Letztes Windows-Update' $me $(if ($age -gt 120) { 'Info' } else { 'OK' }) "$($hf.HotFixID) vom $($hf.InstalledOn.ToString('dd.MM.yyyy')) (vor $age Tagen)" $(if ($age -gt 120) { 'Patchstand prüfen (nur von DataCore freigegebene Updates)' }) }
+        if ($hf) { $age = [int]((Get-Date) - $hf.InstalledOn).TotalDays; Add-SsyCheck 'Windows' 'Letztes Windows-Update' $me $(if ($age -gt 120) { 'Info' } else { 'OK' }) (L "$($hf.HotFixID) vom $($hf.InstalledOn.ToString('dd.MM.yyyy')) (vor $age Tagen)" "$($hf.HotFixID) of $(Get-SsyDateText $hf.InstalledOn) ($age days ago)") $(if ($age -gt 120) { (L 'Patchstand prüfen (nur von DataCore freigegebene Updates)' 'Check the patch level (only updates approved by DataCore)') }) }
     }
     Invoke-SsyStep 'Windows' 'Zeitquelle' {
         $src = "$((& w32tm.exe /query /source 2>&1 | Out-String))".Trim()
-        if ($LASTEXITCODE -ne 0 -or -not $src) { Add-SsyCheck 'Windows' 'Zeitquelle' $me 'Warnung' "Zeitdienst nicht abfragbar: $(Get-SsyShort $src 120)" 'Dienst "Windows-Zeitgeber" (W32Time) starten und Zeitquelle konfigurieren' }
-        elseif ($src -match 'Local CMOS Clock|Free-running System Clock|Lokale CMOS-Uhr') { Add-SsyCheck 'Windows' 'Zeitquelle' $me 'Warnung' "Keine externe Zeitquelle: $src" 'Domänenhierarchie oder NTP-Server einrichten - abweichende Uhren zwischen den Servern erschweren Fehleranalyse und Replikation' }
-        elseif ($src -match 'VM IC Time|VMware|Hyper-V') { Add-SsyCheck 'Windows' 'Zeitquelle' $me 'Info' "Zeit kommt vom Hypervisor: $src" 'In Domänen besser die Domänenhierarchie/NTP nutzen und die Zeitsynchronisierung der Integrationsdienste/VMware Tools abschalten' }
+        if ($LASTEXITCODE -ne 0 -or -not $src) { Add-SsyCheck 'Windows' 'Zeitquelle' $me 'Warnung' (L "Zeitdienst nicht abfragbar: $(Get-SsyShort $src 120)" "Time service cannot be queried: $(Get-SsyShort $src 120)") (L 'Dienst "Windows-Zeitgeber" (W32Time) starten und Zeitquelle konfigurieren' 'Start the "Windows Time" service (W32Time) and configure a time source') }
+        elseif ($src -match 'Local CMOS Clock|Free-running System Clock|Lokale CMOS-Uhr') { Add-SsyCheck 'Windows' 'Zeitquelle' $me 'Warnung' (L "Keine externe Zeitquelle: $src" "No external time source: $src") (L 'Domänenhierarchie oder NTP-Server einrichten - abweichende Uhren zwischen den Servern erschweren Fehleranalyse und Replikation' 'Set up the domain hierarchy or an NTP server - clocks that differ between the servers complicate troubleshooting and replication') }
+        elseif ($src -match 'VM IC Time|VMware|Hyper-V') { Add-SsyCheck 'Windows' 'Zeitquelle' $me 'Info' (L "Zeit kommt vom Hypervisor: $src" "Time comes from the hypervisor: $src") (L 'In Domänen besser die Domänenhierarchie/NTP nutzen und die Zeitsynchronisierung der Integrationsdienste/VMware Tools abschalten' 'In domains, prefer the domain hierarchy/NTP and disable time sync of the integration services/VMware Tools') }
         else { Add-SsyCheck 'Windows' 'Zeitquelle' $me 'OK' $src }
     }
     Invoke-SsyStep 'Windows' 'Speicher der VM' {
@@ -1044,9 +1140,9 @@ function Test-SsyHostOs {
         $cs = $null; try { $cs = Get-Counter -Counter '\VM Memory\Memory Ballooned in MB', '\VM Memory\Memory Swapped in MB' -ErrorAction Stop } catch { return }
         $v = @{}; foreach ($x in $cs.CounterSamples) { $v[($x.Path -split '\\')[-1]] = [math]::Round($x.CookedValue, 0) }
         $bal = [double]$v['memory ballooned in mb']; $swp = [double]$v['memory swapped in mb']
-        if ($swp -gt 0) { Add-SsyCheck 'Windows' 'Speicher der VM' $me 'Kritisch' "Hypervisor lagert $swp MB RAM dieser VM aus (Ballooning $bal MB)" 'RAM der VM im Hypervisor vollständig reservieren - Auslagerung macht den DataCore-Cache extrem langsam' }
-        elseif ($bal -gt 0) { Add-SsyCheck 'Windows' 'Speicher der VM' $me 'Warnung' "Ballooning entzieht der VM $bal MB RAM" 'RAM der VM im Hypervisor vollständig reservieren (DataCore-Empfehlung für virtuelle Server)' }
-        else { Add-SsyCheck 'Windows' 'Speicher der VM' $me 'OK' 'Kein Ballooning und kein Swapping durch den Hypervisor' }
+        if ($swp -gt 0) { Add-SsyCheck 'Windows' 'Speicher der VM' $me 'Kritisch' (L "Hypervisor lagert $swp MB RAM dieser VM aus (Ballooning $bal MB)" "Hypervisor swaps out $swp MB RAM of this VM (ballooning $bal MB)") (L 'RAM der VM im Hypervisor vollständig reservieren - Auslagerung macht den DataCore-Cache extrem langsam' 'Fully reserve the VM RAM in the hypervisor - swapping makes the DataCore cache extremely slow') }
+        elseif ($bal -gt 0) { Add-SsyCheck 'Windows' 'Speicher der VM' $me 'Warnung' (L "Ballooning entzieht der VM $bal MB RAM" "Ballooning takes $bal MB RAM from the VM") (L 'RAM der VM im Hypervisor vollständig reservieren (DataCore-Empfehlung für virtuelle Server)' 'Fully reserve the VM RAM in the hypervisor (DataCore recommendation for virtual servers)') }
+        else { Add-SsyCheck 'Windows' 'Speicher der VM' $me 'OK' (L 'Kein Ballooning und kein Swapping durch den Hypervisor' 'No ballooning and no swapping by the hypervisor') }
     }
     Invoke-SsyStep 'Windows' 'Ereignisprotokoll' {
         $start = (Get-Date).AddHours(-24)
@@ -1055,32 +1151,32 @@ function Test-SsyHostOs {
         $crit = @($rel | Where-Object { $_.Level -le 2 })
         $top = @($rel | Group-Object ProviderName, Id | Sort-Object Count -Descending | Select-Object -First 5 | ForEach-Object { "$($_.Count)× $($_.Name): $(Get-SsyShort ($_.Group[0].Message -split "`n")[0] 90)" })
         $st = if (@($crit | Where-Object { $_.ProviderName -match 'disk|iScsiPrt|stor|WHEA|Ntfs' }).Count) { 'Warnung' } elseif ($rel.Count) { 'Info' } else { 'OK' }
-        Add-SsyCheck 'Windows' 'Systemprotokoll 24 h (Speicher/Netz)' $me $st "$($crit.Count) Fehler, $($rel.Count - $crit.Count) Warnungen relevanter Quellen" $(if ($st -ne 'OK') { 'Häufigste Einträge in den Details prüfen' }) ($top -join "`r`n")
+        Add-SsyCheck 'Windows' 'Systemprotokoll 24 h (Speicher/Netz)' $me $st (L "$($crit.Count) Fehler, $($rel.Count - $crit.Count) Warnungen relevanter Quellen" "$($crit.Count) errors, $($rel.Count - $crit.Count) warnings from relevant sources") $(if ($st -ne 'OK') { (L 'Häufigste Einträge in den Details prüfen' 'Check the most frequent entries in the details') }) ($top -join "`r`n")
         $app = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 1, 2; StartTime = $start } -MaxEvents 1000 -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match 'DataCore|Dcs' })
-        if ($app.Count) { Add-SsyCheck 'Windows' 'Anwendungsprotokoll 24 h (DataCore)' $me 'Info' "$($app.Count) Fehler von DataCore-Quellen" 'Details prüfen' (@($app | Group-Object ProviderName, Id | Sort-Object Count -Descending | Select-Object -First 5 | ForEach-Object { "$($_.Count)× $($_.Name): $(Get-SsyShort ($_.Group[0].Message -split "`n")[0] 90)" }) -join "`r`n") }
+        if ($app.Count) { Add-SsyCheck 'Windows' 'Anwendungsprotokoll 24 h (DataCore)' $me 'Info' (L "$($app.Count) Fehler von DataCore-Quellen" "$($app.Count) errors from DataCore sources") (L 'Details prüfen' 'Check the details') (@($app | Group-Object ProviderName, Id | Sort-Object Count -Descending | Select-Object -First 5 | ForEach-Object { "$($_.Count)× $($_.Name): $(Get-SsyShort ($_.Group[0].Message -split "`n")[0] 90)" }) -join "`r`n") }
     }
     Invoke-SsyStep 'Windows' 'Sicherheit' {
         $mp = $null; try { $mp = Get-MpComputerStatus -ErrorAction Stop } catch {}
         if (-not $mp) {
-            Add-SsyCheck 'Windows' 'Virenschutz-Ausnahmen' $me 'Info' 'Defender-Status nicht abrufbar - vermutlich anderer Virenschutz installiert' 'Im eingesetzten Virenschutz Ausnahmen gemäß DataCore-Empfehlung prüfen (Installationsordner, Pufferordner, Prozesse)'
+            Add-SsyCheck 'Windows' 'Virenschutz-Ausnahmen' $me 'Info' (L 'Defender-Status nicht abrufbar - vermutlich anderer Virenschutz installiert' 'Defender status not available - probably another antivirus installed') (L 'Im eingesetzten Virenschutz Ausnahmen gemäß DataCore-Empfehlung prüfen (Installationsordner, Pufferordner, Prozesse)' 'Check the exclusions in the antivirus in use according to the DataCore recommendation (installation folder, buffer folder, processes)')
         } elseif ("$($mp.AMRunningMode)" -match 'Passive|EDR') {
-            Add-SsyCheck 'Windows' 'Virenschutz-Ausnahmen' $me 'Info' "Defender im Modus '$($mp.AMRunningMode)' - ein anderer Virenschutz ist führend" 'Im eingesetzten Virenschutz Ausnahmen gemäß DataCore-Empfehlung prüfen'
+            Add-SsyCheck 'Windows' 'Virenschutz-Ausnahmen' $me 'Info' (L "Defender im Modus '$($mp.AMRunningMode)' - ein anderer Virenschutz ist führend" "Defender in mode '$($mp.AMRunningMode)' - another antivirus is primary") (L 'Im eingesetzten Virenschutz Ausnahmen gemäß DataCore-Empfehlung prüfen' 'Check the exclusions in the antivirus in use according to the DataCore recommendation')
         } elseif ($mp.RealTimeProtectionEnabled) {
             $pref = $null; try { $pref = Get-MpPreference -ErrorAction Stop } catch {}
-            if (-not $pref) { Add-SsyCheck 'Windows' 'Virenschutz-Ausnahmen' $me 'Info' 'Defender-Echtzeitschutz aktiv, Ausnahmen nicht lesbar' 'Ausnahmen manuell prüfen' }
+            if (-not $pref) { Add-SsyCheck 'Windows' 'Virenschutz-Ausnahmen' $me 'Info' (L 'Defender-Echtzeitschutz aktiv, Ausnahmen nicht lesbar' 'Defender real-time protection active, exclusions not readable') (L 'Ausnahmen manuell prüfen' 'Check the exclusions manually') }
             else {
                 $exP = @($pref.ExclusionPath | Where-Object { $_ -match 'DataCore' }); $exX = @($pref.ExclusionProcess | Where-Object { $_ -match 'DataCore|Dcs' })
-                if (-not $exP.Count) { Add-SsyCheck 'Windows' 'Virenschutz-Ausnahmen' $me 'Warnung' "Defender-Echtzeitschutz aktiv, keine Ordner-Ausnahme für DataCore ($($exX.Count) Prozess-Ausnahmen)" 'Ausnahmen gemäß DataCore-Empfehlung setzen (Installationsordner, Pufferordner, Prozesse) - Scanner kann I/O verzögern' }
-                else { Add-SsyCheck 'Windows' 'Virenschutz-Ausnahmen' $me 'OK' "Ordner-Ausnahmen: $($exP -join ', ')$(if ($exX.Count) { "; Prozesse: $($exX -join ', ')" })" }
+                if (-not $exP.Count) { Add-SsyCheck 'Windows' 'Virenschutz-Ausnahmen' $me 'Warnung' (L "Defender-Echtzeitschutz aktiv, keine Ordner-Ausnahme für DataCore ($($exX.Count) Prozess-Ausnahmen)" "Defender real-time protection active, no folder exclusion for DataCore ($($exX.Count) process exclusions)") (L 'Ausnahmen gemäß DataCore-Empfehlung setzen (Installationsordner, Pufferordner, Prozesse) - Scanner kann I/O verzögern' 'Set exclusions according to the DataCore recommendation (installation folder, buffer folder, processes) - the scanner can delay I/O') }
+                else { Add-SsyCheck 'Windows' 'Virenschutz-Ausnahmen' $me 'OK' (L "Ordner-Ausnahmen: $($exP -join ', ')$(if ($exX.Count) { "; Prozesse: $($exX -join ', ')" })" "Folder exclusions: $($exP -join ', ')$(if ($exX.Count) { "; processes: $($exX -join ', ')" })") }
             }
-        } else { Add-SsyCheck 'Windows' 'Virenschutz-Ausnahmen' $me 'OK' 'Defender-Echtzeitschutz aus' }
+        } else { Add-SsyCheck 'Windows' 'Virenschutz-Ausnahmen' $me 'OK' (L 'Defender-Echtzeitschutz aus' 'Defender real-time protection off') }
         $fw = @(Get-NetFirewallProfile -ErrorAction SilentlyContinue | Where-Object Enabled)
         if ($fw.Count) {
             $missing = @(Get-SsyFirewallGap -Ports 3260, 3793)
-            if ($null -eq $missing -or ($missing.Count -eq 1 -and $missing[0] -eq -1)) { Add-SsyCheck 'Windows' 'Firewall' $me 'Info' "Aktiv in: $(($fw.Name) -join ', '); Regeln nicht auswertbar" 'Eingehende Freigaben für TCP 3260 und 3793 manuell prüfen' }
-            elseif ($missing.Count) { Add-SsyCheck 'Windows' 'Firewall' $me 'Warnung' "Aktiv in: $(($fw.Name) -join ', '); keine eingehende Freigabe für TCP $($missing -join ', ')" 'Eingehend TCP 3260 (iSCSI) und 3793 (DataCore) freigeben - oder prüfen, ob eine vorgelagerte Gruppenrichtlinie sie setzt' }
-            else { Add-SsyCheck 'Windows' 'Firewall' $me 'OK' "Aktiv in: $(($fw.Name) -join ', '); TCP 3260 und 3793 eingehend freigegeben" }
-        } else { Add-SsyCheck 'Windows' 'Firewall' $me 'Info' 'Windows-Firewall in allen Profilen aus' 'Bei Bedarf aktivieren und iSCSI/DataCore-Ports freigeben' }
+            if ($null -eq $missing -or ($missing.Count -eq 1 -and $missing[0] -eq -1)) { Add-SsyCheck 'Windows' 'Firewall' $me 'Info' (L "Aktiv in: $(($fw.Name) -join ', '); Regeln nicht auswertbar" "Active in: $(($fw.Name) -join ', '); rules cannot be evaluated") (L 'Eingehende Freigaben für TCP 3260 und 3793 manuell prüfen' 'Check inbound rules for TCP 3260 and 3793 manually') }
+            elseif ($missing.Count) { Add-SsyCheck 'Windows' 'Firewall' $me 'Warnung' (L "Aktiv in: $(($fw.Name) -join ', '); keine eingehende Freigabe für TCP $($missing -join ', ')" "Active in: $(($fw.Name) -join ', '); no inbound rule for TCP $($missing -join ', ')") (L 'Eingehend TCP 3260 (iSCSI) und 3793 (DataCore) freigeben - oder prüfen, ob eine vorgelagerte Gruppenrichtlinie sie setzt' 'Allow inbound TCP 3260 (iSCSI) and 3793 (DataCore) - or check whether a group policy sets this') }
+            else { Add-SsyCheck 'Windows' 'Firewall' $me 'OK' (L "Aktiv in: $(($fw.Name) -join ', '); TCP 3260 und 3793 eingehend freigegeben" "Active in: $(($fw.Name) -join ', '); TCP 3260 and 3793 allowed inbound") }
+        } else { Add-SsyCheck 'Windows' 'Firewall' $me 'Info' (L 'Windows-Firewall in allen Profilen aus' 'Windows Firewall off in all profiles') (L 'Bei Bedarf aktivieren und iSCSI/DataCore-Ports freigeben' 'Enable if needed and allow the iSCSI/DataCore ports') }
     }
 }
 #endregion
@@ -1135,55 +1231,55 @@ function Measure-SsyTcpRtt([string]$Source, [string]$Target, [int]$Port = 3260, 
 }
 
 function Test-SsyNetwork {
-    if (-not $script:LocalServer) { Add-SsyCheck 'Netzwerk' 'Lokaler Server' $env:COMPUTERNAME 'Info' 'Lokaler Server nicht in der Gruppe gefunden - Netzwerkprüfung übersprungen' ''; return }
+    if (-not $script:LocalServer) { Add-SsyCheck 'Netzwerk' 'Lokaler Server' $env:COMPUTERNAME 'Info' (L 'Lokaler Server nicht in der Gruppe gefunden - Netzwerkprüfung übersprungen' 'Local server not found in the group - network check skipped') ''; return }
     $me = $script:LocalServer.Caption
     $nics = @($script:Nics.ToArray())
     Invoke-SsyStep 'Netzwerk' 'iSCSI-Netzwerkkarten' {
-        foreach ($n in $nics | Where-Object Missing) { Add-SsyCheck 'Netzwerk' 'Portal-IP vorhanden' "$($n.Port) ($($n.IP))" 'Warnung' 'IP-Adresse ist keiner Windows-Netzwerkkarte zugeordnet' 'IP-Konfiguration der Karte und des DataCore-Ports abgleichen' }
+        foreach ($n in $nics | Where-Object Missing) { Add-SsyCheck 'Netzwerk' 'Portal-IP vorhanden' "$($n.Port) ($($n.IP))" 'Warnung' (L 'IP-Adresse ist keiner Windows-Netzwerkkarte zugeordnet' 'IP address is not assigned to any Windows network adapter') (L 'IP-Konfiguration der Karte und des DataCore-Ports abgleichen' 'Align the IP configuration of the adapter and the DataCore port') }
         $ok = @($nics | Where-Object { -not $_.Missing })
         foreach ($n in $ok) {
             $obj = "$($n.Adapter) ($($n.Port), $($n.IP)/$($n.Prefix))"
-            if ($n.Status -ne 'Up') { Add-SsyCheck 'Netzwerk' 'Link-Status' $obj 'Kritisch' "Status: $($n.Status)" 'Kabel/vSwitch prüfen' }
-            if ($n.Desc -match 'E1000|82574|82545|PRO/1000|8254\d') { Add-SsyCheck 'Netzwerk' 'Netzwerkkarten-Typ' $obj $(if ($script:IsVm) { 'Warnung' } else { 'Info' }) "Emulierte/ältere NIC: $($n.Desc)" 'Im Hypervisor auf VMXNET3 (paravirtualisiert) umstellen - geringere Latenz und CPU-Last pro Paket' }
-            else { Add-SsyCheck 'Netzwerk' 'Netzwerkkarten-Typ' $obj 'OK' "$($n.Desc), Treiber $($n.Driver)" }
-            if ($n.Role -match 'Mirror' -and $n.SpeedGbps -lt 10) { Add-SsyCheck 'Netzwerk' 'Bandbreite Spiegelnetz' $obj 'Info' "$($n.SpeedGbps) Gbit/s" 'Für Spiegelstrecken sind 10 Gbit/s oder mehr üblich' }
+            if ($n.Status -ne 'Up') { Add-SsyCheck 'Netzwerk' 'Link-Status' $obj 'Kritisch' "Status: $($n.Status)" (L 'Kabel/vSwitch prüfen' 'Check the cable/vSwitch') }
+            if ($n.Desc -match 'E1000|82574|82545|PRO/1000|8254\d') { Add-SsyCheck 'Netzwerk' 'Netzwerkkarten-Typ' $obj $(if ($script:IsVm) { 'Warnung' } else { 'Info' }) (L "Emulierte/ältere NIC: $($n.Desc)" "Emulated/older NIC: $($n.Desc)") (L 'Im Hypervisor auf VMXNET3 (paravirtualisiert) umstellen - geringere Latenz und CPU-Last pro Paket' 'Switch to VMXNET3 (paravirtualized) in the hypervisor - lower latency and CPU load per packet') }
+            else { Add-SsyCheck 'Netzwerk' 'Netzwerkkarten-Typ' $obj 'OK' (L "$($n.Desc), Treiber $($n.Driver)" "$($n.Desc), driver $($n.Driver)") }
+            if ($n.Role -match 'Mirror' -and $n.SpeedGbps -lt 10) { Add-SsyCheck 'Netzwerk' 'Bandbreite Spiegelnetz' $obj 'Info' "$($n.SpeedGbps) Gbit/s" (L 'Für Spiegelstrecken sind 10 Gbit/s oder mehr üblich' '10 Gbit/s or more is common for mirror links') }
             $ack = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$($n.Guid)" -ErrorAction SilentlyContinue).TcpAckFrequency
-            if ("$ack" -ne '1') { Add-SsyCheck 'Netzwerk' 'Delayed ACK' $obj 'Info' 'Delayed ACK aktiv (Windows-Standard)' 'Für iSCSI-Schnittstellen TcpAckFrequency=1 setzen (verringert Latenzspitzen; Neustart der Karte nötig)' }
+            if ("$ack" -ne '1') { Add-SsyCheck 'Netzwerk' 'Delayed ACK' $obj 'Info' (L 'Delayed ACK aktiv (Windows-Standard)' 'Delayed ACK active (Windows default)') (L 'Für iSCSI-Schnittstellen TcpAckFrequency=1 setzen (verringert Latenzspitzen; Neustart der Karte nötig)' 'Set TcpAckFrequency=1 for iSCSI interfaces (reduces latency spikes; adapter restart required)') }
             $pm = Get-NetAdapterPowerManagement -Name $n.Adapter -ErrorAction SilentlyContinue
-            if ($pm -and "$($pm.AllowComputerToTurnOffDevice)" -eq 'Enabled') { Add-SsyCheck 'Netzwerk' 'Energiesparen der Karte' $obj 'Warnung' 'Windows darf die Karte zum Energiesparen abschalten' 'In den Karteneigenschaften die Energiesparoption deaktivieren' }
+            if ($pm -and "$($pm.AllowComputerToTurnOffDevice)" -eq 'Enabled') { Add-SsyCheck 'Netzwerk' 'Energiesparen der Karte' $obj 'Warnung' (L 'Windows darf die Karte zum Energiesparen abschalten' 'Windows may turn off the adapter to save power') (L 'In den Karteneigenschaften die Energiesparoption deaktivieren' 'Disable the power saving option in the adapter properties') }
             $rss = Get-NetAdapterRss -Name $n.Adapter -ErrorAction SilentlyContinue
-            if ($rss -and -not $rss.Enabled) { Add-SsyCheck 'Netzwerk' 'Receive Side Scaling' $obj 'Info' 'RSS aus' 'RSS aktivieren, damit Netzlast auf mehrere CPUs verteilt wird' }
+            if ($rss -and -not $rss.Enabled) { Add-SsyCheck 'Netzwerk' 'Receive Side Scaling' $obj 'Info' (L 'RSS aus' 'RSS off') (L 'RSS aktivieren, damit Netzlast auf mehrere CPUs verteilt wird' 'Enable RSS so that network load is spread over several CPUs') }
             $gw = (Get-NetIPConfiguration -InterfaceIndex $n.IfIndex -ErrorAction SilentlyContinue).IPv4DefaultGateway
-            if ($gw) { Add-SsyCheck 'Netzwerk' 'Gateway auf iSCSI-Karte' $obj 'Info' "Standardgateway $($gw.NextHop) gesetzt" 'iSCSI-Karten brauchen in der Regel kein Gateway - kann zu falschem Routing führen' }
+            if ($gw) { Add-SsyCheck 'Netzwerk' 'Gateway auf iSCSI-Karte' $obj 'Info' (L "Standardgateway $($gw.NextHop) gesetzt" "Default gateway $($gw.NextHop) set") (L 'iSCSI-Karten brauchen in der Regel kein Gateway - kann zu falschem Routing führen' 'iSCSI adapters usually need no gateway - can lead to wrong routing') }
             $dns = (Get-DnsClient -InterfaceIndex $n.IfIndex -ErrorAction SilentlyContinue).RegisterThisConnectionsAddress
-            if ($dns) { Add-SsyCheck 'Netzwerk' 'DNS-Registrierung' $obj 'Info' 'Karte registriert ihre IP im DNS' 'Für iSCSI-Karten DNS-Registrierung abschalten, damit der Servername auf die Verwaltungs-IP auflöst' }
+            if ($dns) { Add-SsyCheck 'Netzwerk' 'DNS-Registrierung' $obj 'Info' (L 'Karte registriert ihre IP im DNS' 'Adapter registers its IP in DNS') (L 'Für iSCSI-Karten DNS-Registrierung abschalten, damit der Servername auf die Verwaltungs-IP auflöst' 'Disable DNS registration for iSCSI adapters so that the server name resolves to the management IP') }
             $st = Get-NetAdapterStatistics -Name $n.Adapter -ErrorAction SilentlyContinue
             if ($st) {
                 $err = [int64]$st.ReceivedPacketErrors + [int64]$st.OutboundPacketErrors; $disc = [int64]$st.ReceivedDiscardedPackets + [int64]$st.OutboundDiscardedPackets
-                if ($err -gt 0) { Add-SsyCheck 'Netzwerk' 'Übertragungsfehler' $obj 'Warnung' "$err Paketfehler seit Systemstart" 'Kabel, NIC, Switch-Port bzw. vSwitch prüfen' }
-                elseif ($disc -gt 1000) { Add-SsyCheck 'Netzwerk' 'Verworfene Pakete' $obj 'Info' "$disc verworfene Pakete seit Systemstart" 'Puffer (Receive/Transmit Buffers) und Last prüfen' }
-                else { Add-SsyCheck 'Netzwerk' 'Übertragungsfehler' $obj 'OK' 'keine Fehler' }
+                if ($err -gt 0) { Add-SsyCheck 'Netzwerk' 'Übertragungsfehler' $obj 'Warnung' (L "$err Paketfehler seit Systemstart" "$err packet errors since system start") (L 'Kabel, NIC, Switch-Port bzw. vSwitch prüfen' 'Check cable, NIC, switch port or vSwitch') }
+                elseif ($disc -gt 1000) { Add-SsyCheck 'Netzwerk' 'Verworfene Pakete' $obj 'Info' (L "$disc verworfene Pakete seit Systemstart" "$disc discarded packets since system start") (L 'Puffer (Receive/Transmit Buffers) und Last prüfen' 'Check buffers (receive/transmit buffers) and load') }
+                else { Add-SsyCheck 'Netzwerk' 'Übertragungsfehler' $obj 'OK' (L 'keine Fehler' 'no errors') }
             }
         }
         $overlaps = @()
         for ($i = 0; $i -lt $ok.Count; $i++) { for ($j = $i + 1; $j -lt $ok.Count; $j++) { $a = $ok[$i]; $b = $ok[$j]; if ($a.Adapter -ne $b.Adapter -and (Test-SsySubnetOverlap $a.Subnet $b.Subnet)) { $overlaps += "$($a.Adapter) $($a.Subnet.Text) <-> $($b.Adapter) $($b.Subnet.Text)" } } }
-        if ($overlaps) { Add-SsyCheck 'Netzwerk' 'Getrennte Subnetze je Pfad' $me 'Warnung' ('Mehrere Karten liegen im selben IP-Netz: ' + ($overlaps -join '; ')) 'Jedem Pfad ein eigenes Subnetz geben (z. B. /24 je Netz) - auf allen Servern UND auf den Hosts. Reihenfolge beachten, sonst brechen Pfade weg' }
-        elseif ($ok.Count) { Add-SsyCheck 'Netzwerk' 'Getrennte Subnetze je Pfad' $me 'OK' 'Jede iSCSI-Karte hat ein eigenes Subnetz' }
+        if ($overlaps) { Add-SsyCheck 'Netzwerk' 'Getrennte Subnetze je Pfad' $me 'Warnung' ((L 'Mehrere Karten liegen im selben IP-Netz: ' 'Several adapters are in the same IP network: ') + ($overlaps -join '; ')) (L 'Jedem Pfad ein eigenes Subnetz geben (z. B. /24 je Netz) - auf allen Servern UND auf den Hosts. Reihenfolge beachten, sonst brechen Pfade weg' 'Give each path its own subnet (e.g. /24 per network) - on all servers AND on the hosts. Mind the order, otherwise paths drop') }
+        elseif ($ok.Count) { Add-SsyCheck 'Netzwerk' 'Getrennte Subnetze je Pfad' $me 'OK' (L 'Jede iSCSI-Karte hat ein eigenes Subnetz' 'Each iSCSI adapter has its own subnet') }
         foreach ($grp in $ok | Group-Object { if ($_.Role -match 'Mirror') { 'Mirror' } else { 'Frontend' } }) {
             $mtus = @($grp.Group | ForEach-Object { $_.Mtu } | Sort-Object -Unique)
-            if ($mtus.Count -gt 1) { Add-SsyCheck 'Netzwerk' "MTU einheitlich ($($grp.Name))" $me 'Warnung' "Unterschiedliche MTU: $($mtus -join ', ')" 'MTU auf allen Karten und Switches einheitlich setzen' }
+            if ($mtus.Count -gt 1) { Add-SsyCheck 'Netzwerk' "MTU einheitlich ($($grp.Name))" $me 'Warnung' (L "Unterschiedliche MTU: $($mtus -join ', ')" "Different MTU: $($mtus -join ', ')") (L 'MTU auf allen Karten und Switches einheitlich setzen' 'Set the MTU uniformly on all adapters and switches') }
             else { Add-SsyCheck 'Netzwerk' "MTU einheitlich ($($grp.Name))" $me 'OK' "MTU $($mtus -join '')" }
         }
-        Add-SsyInventory "iSCSI-Karten $me" ($ok | ForEach-Object { [pscustomobject]@{ Karte = $_.Adapter; Port = $_.Port; Rolle = $_.Role; IP = "$($_.IP)/$($_.Prefix)"; MTU = $_.Mtu; Gbit = $_.SpeedGbps; Typ = $_.Desc; Treiber = $_.Driver; Status = $_.Status } })
+        Add-SsyInventory (L "iSCSI-Karten $me" "iSCSI adapters $me") ($ok | ForEach-Object { [pscustomobject]@{ Karte = $_.Adapter; Port = $_.Port; Rolle = $_.Role; IP = "$($_.IP)/$($_.Prefix)"; MTU = $_.Mtu; Gbit = $_.SpeedGbps; Typ = $_.Desc; Treiber = $_.Driver; Status = $_.Status } })
     }
     Invoke-SsyStep 'Netzwerk' 'Verbindung zu Partnerservern' {
         foreach ($s in $script:OwnServers | Where-Object { "$($_.Id)" -ne $script:LocalServerId }) {
             $hn = if ($s.HostName) { $s.HostName } else { $s.Caption }
             $res = $null; try { $res = [System.Net.Dns]::GetHostAddresses($hn) | Where-Object AddressFamily -eq 'InterNetwork' | Select-Object -First 1 } catch {}
-            if (-not $res) { Add-SsyCheck 'Netzwerk' 'Namensauflösung Partner' $s.Caption 'Warnung' "$hn lässt sich nicht auflösen" 'DNS oder hosts-Datei pflegen'; continue }
+            if (-not $res) { Add-SsyCheck 'Netzwerk' 'Namensauflösung Partner' $s.Caption 'Warnung' (L "$hn lässt sich nicht auflösen" "$hn cannot be resolved") (L 'DNS oder hosts-Datei pflegen' 'Maintain DNS or the hosts file'); continue }
             $ok = Test-SsyTcpPort $hn 3793 2500
-            if ($ok) { Add-SsyCheck 'Netzwerk' 'DataCore-Verwaltungsport 3793' $s.Caption 'OK' "$hn ($($res.IPAddressToString)) erreichbar" }
-            else { Add-SsyCheck 'Netzwerk' 'DataCore-Verwaltungsport 3793' $s.Caption 'Warnung' "$hn ($($res.IPAddressToString)) auf TCP 3793 nicht erreichbar" 'Firewall/Netz zwischen den Servern prüfen - Server können sich sonst nicht abstimmen' }
+            if ($ok) { Add-SsyCheck 'Netzwerk' 'DataCore-Verwaltungsport 3793' $s.Caption 'OK' (L "$hn ($($res.IPAddressToString)) erreichbar" "$hn ($($res.IPAddressToString)) reachable") }
+            else { Add-SsyCheck 'Netzwerk' 'DataCore-Verwaltungsport 3793' $s.Caption 'Warnung' (L "$hn ($($res.IPAddressToString)) auf TCP 3793 nicht erreichbar" "$hn ($($res.IPAddressToString)) not reachable on TCP 3793") (L 'Firewall/Netz zwischen den Servern prüfen - Server können sich sonst nicht abstimmen' 'Check the firewall/network between the servers - otherwise the servers cannot coordinate') }
         }
     }
     Invoke-SsyStep 'Spiegelstrecke' 'iSCSI-Sessions (TCP)' {
@@ -1192,22 +1288,22 @@ function Test-SsyNetwork {
         $tcp = @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | Where-Object { ($_.RemotePort -eq 3260 -or $_.LocalPort -eq 3260) -and $localIps -contains $_.LocalAddress })
         $rows = foreach ($c in $tcp) {
             $n = $ok | Where-Object { $_.IP -eq $c.LocalAddress } | Select-Object -First 1
-            $dir = if ($c.LocalPort -eq 3260) { 'eingehend' } else { 'ausgehend' }
+            $dir = if ($c.LocalPort -eq 3260) { L 'eingehend' 'incoming' } else { L 'ausgehend' 'outgoing' }
             $inNet = Test-SsyInSubnet $c.RemoteAddress $n.Subnet
             [pscustomobject]@{ Richtung = $dir; Lokal = $c.LocalAddress; Karte = $n.Adapter; Rolle = $n.Role; Gegenstelle = $c.RemoteAddress; ImSubnetz = $inNet }
         }
         $rows = @($rows)
         $bad = @($rows | Where-Object { -not $_.ImSubnetz })
-        if ($bad.Count) { Add-SsyCheck 'Spiegelstrecke' 'Sessions im passenden Subnetz' $me 'Warnung' "$($bad.Count) Session(s) über Kreuz: $(($bad | ForEach-Object { "$($_.Gegenstelle)->$($_.Lokal) ($($_.Richtung))" }) -join ', ')" 'Gegenstelle nutzt eine Quell-IP aus einem anderen Netz - Subnetze/Netzmasken auf beiden Seiten angleichen und Sessions neu anmelden' }
-        elseif ($rows.Count) { Add-SsyCheck 'Spiegelstrecke' 'Sessions im passenden Subnetz' $me 'OK' "$($rows.Count) iSCSI-Session(s), alle im Subnetz ihrer Karte" }
-        $out = @($rows | Where-Object { $_.Richtung -eq 'ausgehend' -and $_.Rolle -match 'Mirror' })
+        if ($bad.Count) { Add-SsyCheck 'Spiegelstrecke' 'Sessions im passenden Subnetz' $me 'Warnung' (L "$($bad.Count) Session(s) über Kreuz: $(($bad | ForEach-Object { "$($_.Gegenstelle)->$($_.Lokal) ($($_.Richtung))" }) -join ', ')" "$($bad.Count) crossed session(s): $(($bad | ForEach-Object { "$($_.Gegenstelle)->$($_.Lokal) ($($_.Richtung))" }) -join ', ')") (L 'Gegenstelle nutzt eine Quell-IP aus einem anderen Netz - Subnetze/Netzmasken auf beiden Seiten angleichen und Sessions neu anmelden' 'The remote side uses a source IP from another network - align subnets/netmasks on both sides and log the sessions in again') }
+        elseif ($rows.Count) { Add-SsyCheck 'Spiegelstrecke' 'Sessions im passenden Subnetz' $me 'OK' (L "$($rows.Count) iSCSI-Session(s), alle im Subnetz ihrer Karte" "$($rows.Count) iSCSI session(s), all in the subnet of their adapter") }
+        $out = @($rows | Where-Object { $_.Richtung -eq (L 'ausgehend' 'outgoing') -and $_.Rolle -match 'Mirror' })
         $mrNics = @($ok | Where-Object { $_.Role -match 'Mirror' } | ForEach-Object { $_.Adapter } | Sort-Object -Unique)
         $usedSrc = @($out | ForEach-Object { $_.Lokal } | Sort-Object -Unique); $dsts = @($out | ForEach-Object { $_.Gegenstelle } | Sort-Object -Unique)
-        if ($mrNics.Count -ge 2 -and $dsts.Count -ge 2 -and $usedSrc.Count -lt 2) { Add-SsyCheck 'Spiegelstrecke' 'Pfadtrennung Spiegel-Sessions' $me 'Warnung' "Alle ausgehenden Spiegel-Sessions ($($dsts -join ', ')) nutzen dieselbe Quell-IP $($usedSrc -join '') - die zweite Spiegelkarte sendet nicht" 'Spiegelnetze in getrennte Subnetze legen, damit jeder Spiegelpfad seine eigene Karte nutzt' }
-        elseif ($out.Count) { Add-SsyCheck 'Spiegelstrecke' 'Pfadtrennung Spiegel-Sessions' $me 'OK' "$($usedSrc.Count) Quell-IP(s) für $($dsts.Count) Ziel(e)" }
+        if ($mrNics.Count -ge 2 -and $dsts.Count -ge 2 -and $usedSrc.Count -lt 2) { Add-SsyCheck 'Spiegelstrecke' 'Pfadtrennung Spiegel-Sessions' $me 'Warnung' (L "Alle ausgehenden Spiegel-Sessions ($($dsts -join ', ')) nutzen dieselbe Quell-IP $($usedSrc -join '') - die zweite Spiegelkarte sendet nicht" "All outgoing mirror sessions ($($dsts -join ', ')) use the same source IP $($usedSrc -join '') - the second mirror adapter does not send") (L 'Spiegelnetze in getrennte Subnetze legen, damit jeder Spiegelpfad seine eigene Karte nutzt' 'Put the mirror networks in separate subnets so that each mirror path uses its own adapter') }
+        elseif ($out.Count) { Add-SsyCheck 'Spiegelstrecke' 'Pfadtrennung Spiegel-Sessions' $me 'OK' (L "$($usedSrc.Count) Quell-IP(s) für $($dsts.Count) Ziel(e)" "$($usedSrc.Count) source IP(s) for $($dsts.Count) target(s)") }
         foreach ($n in $ok | Where-Object { $_.Role -match 'Mirror' }) {
             $cnt = @($rows | Where-Object { $_.Lokal -eq $n.IP }).Count
-            if ($cnt -eq 0 -and $script:OwnServers.Count -ge 2) { Add-SsyCheck 'Spiegelstrecke' 'Spiegelkarte in Benutzung' "$($n.Adapter) ($($n.IP))" 'Warnung' 'Keine einzige iSCSI-Session über diese Spiegelkarte' 'Spiegelpfad über diese Karte herstellen (Gegenstelle, Subnetz, iSCSI-Anmeldung)' }
+            if ($cnt -eq 0 -and $script:OwnServers.Count -ge 2) { Add-SsyCheck 'Spiegelstrecke' 'Spiegelkarte in Benutzung' "$($n.Adapter) ($($n.IP))" 'Warnung' (L 'Keine einzige iSCSI-Session über diese Spiegelkarte' 'Not a single iSCSI session over this mirror adapter') (L 'Spiegelpfad über diese Karte herstellen (Gegenstelle, Subnetz, iSCSI-Anmeldung)' 'Establish a mirror path over this adapter (remote side, subnet, iSCSI login)') }
         }
         $pairs = @($out | Select-Object Lokal, Gegenstelle -Unique)
         foreach ($pr in $pairs) {
@@ -1217,37 +1313,37 @@ function Test-SsyNetwork {
             $r = Invoke-SsyPing -Source $pr.Lokal -Target $pr.Gegenstelle -Count $pingCount
             $rtt = $null; try { $rtt = Measure-SsyTcpRtt -Source $pr.Lokal -Target $pr.Gegenstelle -Count 20 } catch { Write-SsyLog "TCP-Laufzeitmessung $obj fehlgeschlagen: $($_.Exception.Message)" }
             $icmpBlocked = ($r.Replies -eq 0 -and $rtt)
-            if ($icmpBlocked) { Add-SsyCheck 'Spiegelstrecke' 'Erreichbarkeit/Paketverlust' $obj 'Info' 'Ping wird nicht beantwortet, iSCSI-Port 3260 ist aber erreichbar - ICMP vermutlich gefiltert' 'Für Paketverlust- und MTU-Prüfung ICMP auf den Spiegelnetzen zulassen' }
-            elseif ($r.LossPct -gt 0) { Add-SsyCheck 'Spiegelstrecke' 'Erreichbarkeit/Paketverlust' $obj 'Warnung' "$($r.LossPct) % Verlust ($($r.Replies) von $pingCount Antworten), Ø $(Format-SsyPingMs $r.AvgMs), max $(Format-SsyPingMs $r.MaxMs)" 'Netzpfad (NIC, vSwitch, Switch) prüfen' }
+            if ($icmpBlocked) { Add-SsyCheck 'Spiegelstrecke' 'Erreichbarkeit/Paketverlust' $obj 'Info' (L 'Ping wird nicht beantwortet, iSCSI-Port 3260 ist aber erreichbar - ICMP vermutlich gefiltert' 'Ping is not answered, but iSCSI port 3260 is reachable - ICMP probably filtered') (L 'Für Paketverlust- und MTU-Prüfung ICMP auf den Spiegelnetzen zulassen' 'Allow ICMP on the mirror networks for the packet loss and MTU checks') }
+            elseif ($r.LossPct -gt 0) { Add-SsyCheck 'Spiegelstrecke' 'Erreichbarkeit/Paketverlust' $obj 'Warnung' (L "$($r.LossPct) % Verlust ($($r.Replies) von $pingCount Antworten), Ø $(Format-SsyPingMs $r.AvgMs), max $(Format-SsyPingMs $r.MaxMs)" "$($r.LossPct) % loss ($($r.Replies) of $pingCount replies), avg $(Format-SsyPingMs $r.AvgMs), max $(Format-SsyPingMs $r.MaxMs)") (L 'Netzpfad (NIC, vSwitch, Switch) prüfen' 'Check the network path (NIC, vSwitch, switch)') }
             if ($rtt) {
-                $txt = "TCP-Verbindungsaufbau Port 3260: Median $($rtt.MedianMs) ms, max $($rtt.MaxMs) ms ($($rtt.Samples) Messungen); Ping Ø $(Format-SsyPingMs $r.AvgMs)"
+                $txt = (L "TCP-Verbindungsaufbau Port 3260: Median $($rtt.MedianMs) ms, max $($rtt.MaxMs) ms ($($rtt.Samples) Messungen); Ping Ø $(Format-SsyPingMs $r.AvgMs)" "TCP connection setup port 3260: median $($rtt.MedianMs) ms, max $($rtt.MaxMs) ms ($($rtt.Samples) samples); ping avg $(Format-SsyPingMs $r.AvgMs)")
                 $st = if ($rtt.MedianMs -ge $script:T.RttCritMs) { 'Kritisch' } elseif ($rtt.MedianMs -ge $script:T.RttWarnMs) { 'Warnung' } else { 'OK' }
-                Add-SsyCheck 'Spiegelstrecke' 'Netzlaufzeit' $obj $st $txt $(if ($st -ne 'OK') { "Jeder Host-Schreibvorgang wartet mindestens eine Runde über diese Strecke - für synchrone Spiegelung sollte sie deutlich unter $($script:T.RttWarnMs) ms liegen (NIC-Typ, vSwitch/Switch, CPU-Last, Energiesparen prüfen)" })
+                Add-SsyCheck 'Spiegelstrecke' 'Netzlaufzeit' $obj $st $txt $(if ($st -ne 'OK') { (L "Jeder Host-Schreibvorgang wartet mindestens eine Runde über diese Strecke - für synchrone Spiegelung sollte sie deutlich unter $($script:T.RttWarnMs) ms liegen (NIC-Typ, vSwitch/Switch, CPU-Last, Energiesparen prüfen)" "Every host write waits at least one round trip over this link - for synchronous mirroring it should be well below $($script:T.RttWarnMs) ms (check NIC type, vSwitch/switch, CPU load, power saving)") })
             } elseif ($r.LossPct -lt 100) {
                 $st = if ($r.AvgMs -ge $script:T.PingWarnMs) { 'Warnung' } else { 'OK' }
-                Add-SsyCheck 'Spiegelstrecke' 'Netzlaufzeit' $obj $st "Ping Ø $(Format-SsyPingMs $r.AvgMs), max $(Format-SsyPingMs $r.MaxMs) (nur ms-Auflösung; TCP-Messung auf Port 3260 nicht möglich)" $(if ($st -ne 'OK') { 'Für synchrone Spiegelung sollte die Laufzeit deutlich unter 1 ms liegen' } else { 'Werte unter 1 ms sind per Ping nicht unterscheidbar' })
+                Add-SsyCheck 'Spiegelstrecke' 'Netzlaufzeit' $obj $st (L "Ping Ø $(Format-SsyPingMs $r.AvgMs), max $(Format-SsyPingMs $r.MaxMs) (nur ms-Auflösung; TCP-Messung auf Port 3260 nicht möglich)" "Ping avg $(Format-SsyPingMs $r.AvgMs), max $(Format-SsyPingMs $r.MaxMs) (ms resolution only; TCP measurement on port 3260 not possible)") $(if ($st -ne 'OK') { (L 'Für synchrone Spiegelung sollte die Laufzeit deutlich unter 1 ms liegen' 'For synchronous mirroring the round trip time should be well below 1 ms') } else { (L 'Werte unter 1 ms sind per Ping nicht unterscheidbar' 'Values below 1 ms cannot be distinguished by ping') })
             }
             $n = $ok | Where-Object { $_.IP -eq $pr.Lokal } | Select-Object -First 1; $mtu = if ($n) { $n.Mtu } else { 1500 }
-            if ($icmpBlocked -or $r.Replies -eq 0) { Add-SsyCheck 'Spiegelstrecke' 'MTU Ende-zu-Ende' $obj 'Info' "Nicht prüfbar - keine Ping-Antworten (MTU $mtu)" 'MTU auf NIC, vSwitch, Switch und Gegenseite manuell abgleichen'; continue }
+            if ($icmpBlocked -or $r.Replies -eq 0) { Add-SsyCheck 'Spiegelstrecke' 'MTU Ende-zu-Ende' $obj 'Info' (L "Nicht prüfbar - keine Ping-Antworten (MTU $mtu)" "Not checkable - no ping replies (MTU $mtu)") (L 'MTU auf NIC, vSwitch, Switch und Gegenseite manuell abgleichen' 'Align the MTU on NIC, vSwitch, switch and remote side manually'); continue }
             $f = Invoke-SsyPing -Source $pr.Lokal -Target $pr.Gegenstelle -Count 2 -Size ($mtu - 28) -NoFragment
-            if ($f.LossPct -gt 0 -or $f.FragmentNeeded) { Add-SsyCheck 'Spiegelstrecke' 'MTU Ende-zu-Ende' $obj 'Kritisch' "Pakete mit MTU $mtu kommen nicht unfragmentiert an" 'MTU auf allen Strecken (NIC, vSwitch, Switch, Gegenseite) angleichen' }
-            else { Add-SsyCheck 'Spiegelstrecke' 'MTU Ende-zu-Ende' $obj 'OK' "MTU $mtu durchgängig" }
+            if ($f.LossPct -gt 0 -or $f.FragmentNeeded) { Add-SsyCheck 'Spiegelstrecke' 'MTU Ende-zu-Ende' $obj 'Kritisch' (L "Pakete mit MTU $mtu kommen nicht unfragmentiert an" "Packets with MTU $mtu do not arrive unfragmented") (L 'MTU auf allen Strecken (NIC, vSwitch, Switch, Gegenseite) angleichen' 'Align the MTU on all segments (NIC, vSwitch, switch, remote side)') }
+            else { Add-SsyCheck 'Spiegelstrecke' 'MTU Ende-zu-Ende' $obj 'OK' (L "MTU $mtu durchgängig" "MTU $mtu end-to-end") }
         }
         foreach ($c in $script:PortConns | Where-Object { $_.Caption -match '^Microsoft iSCSI Initiator on' -and "$($_.Caption)" -match [regex]::Escape("on $me ") }) {
             foreach ($d in @($c.PortADescriptor, $c.PortBDescriptor)) { if (-not $d) { continue }; foreach ($cc in $d.Connections) {
-                    if ("$($cc.ConnectionParams.DataDigestMode)" -match 'CRC' -or "$($cc.ConnectionParams.HeaderDigestMode)" -match 'CRC') { Add-SsyCheck 'Spiegelstrecke' 'iSCSI-Digest' $c.Caption 'Info' "Header $($cc.ConnectionParams.HeaderDigestMode), Data $($cc.ConnectionParams.DataDigestMode)" 'CRC-Digest kostet CPU und Latenz - nur nutzen, wenn nötig' } } } }
-        foreach ($c in $script:PortConns | Where-Object { $_.Caption -match '^Microsoft iSCSI Initiator on' -and -not $_.Connected }) { Add-SsyCheck 'Spiegelstrecke' 'Spiegel-/Replikationssession verbunden' $c.Caption 'Warnung' 'Session nicht verbunden' 'iSCSI-Anmeldung in der Konsole prüfen' }
-        Add-SsyInventory "iSCSI-Sessions über die Karten von $me" $rows
+                    if ("$($cc.ConnectionParams.DataDigestMode)" -match 'CRC' -or "$($cc.ConnectionParams.HeaderDigestMode)" -match 'CRC') { Add-SsyCheck 'Spiegelstrecke' 'iSCSI-Digest' $c.Caption 'Info' "Header $($cc.ConnectionParams.HeaderDigestMode), Data $($cc.ConnectionParams.DataDigestMode)" (L 'CRC-Digest kostet CPU und Latenz - nur nutzen, wenn nötig' 'CRC digest costs CPU and latency - use only if needed') } } } }
+        foreach ($c in $script:PortConns | Where-Object { $_.Caption -match '^Microsoft iSCSI Initiator on' -and -not $_.Connected }) { Add-SsyCheck 'Spiegelstrecke' 'Spiegel-/Replikationssession verbunden' $c.Caption 'Warnung' (L 'Session nicht verbunden' 'Session not connected') (L 'iSCSI-Anmeldung in der Konsole prüfen' 'Check the iSCSI login in the console') }
+        Add-SsyInventory (L "iSCSI-Sessions über die Karten von $me" "iSCSI sessions over the adapters of $me") $rows
     }
 }
 
 function Invoke-SsyDeepAnalysis([int]$Seconds = 20) {
     Invoke-SsyStep 'Spiegelstrecke' 'Tiefenanalyse (Paketmitschnitt)' {
-        if (-not (Get-Command pktmon.exe -ErrorAction SilentlyContinue)) { Add-SsyCheck 'Tool' 'Tiefenanalyse' $env:COMPUTERNAME 'Info' 'pktmon nicht verfügbar (ab Windows Server 2019)' ''; return }
+        if (-not (Get-Command pktmon.exe -ErrorAction SilentlyContinue)) { Add-SsyCheck 'Tool' 'Tiefenanalyse' $env:COMPUTERNAME 'Info' (L 'pktmon nicht verfügbar (ab Windows Server 2019)' 'pktmon not available (Windows Server 2019 or later)') ''; return }
         $stat = (pktmon status) -join ' '
-        if ($stat -notmatch 'not running|nicht ausgef|wird nicht') { Add-SsyCheck 'Tool' 'Tiefenanalyse' $env:COMPUTERNAME 'Info' 'Es läuft bereits ein Paketmitschnitt - Tiefenanalyse übersprungen' ''; return }
+        if ($stat -notmatch 'not running|nicht ausgef|wird nicht') { Add-SsyCheck 'Tool' 'Tiefenanalyse' $env:COMPUTERNAME 'Info' (L 'Es läuft bereits ein Paketmitschnitt - Tiefenanalyse übersprungen' 'A packet capture is already running - deep analysis skipped') ''; return }
         $flt = (pktmon filter list) -join ' '
-        if ($flt -notmatch 'None|Keine') { Add-SsyCheck 'Tool' 'Tiefenanalyse' $env:COMPUTERNAME 'Info' 'Es sind bereits pktmon-Filter gesetzt - Tiefenanalyse übersprungen, um sie nicht zu verändern' ''; return }
+        if ($flt -notmatch 'None|Keine') { Add-SsyCheck 'Tool' 'Tiefenanalyse' $env:COMPUTERNAME 'Info' (L 'Es sind bereits pktmon-Filter gesetzt - Tiefenanalyse übersprungen, um sie nicht zu verändern' 'pktmon filters are already set - deep analysis skipped so as not to change them') ''; return }
         $dir = Join-Path $env:TEMP ("SsyDiag_" + [guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Path $dir -Force | Out-Null
         try {
             pktmon filter add SsyIscsi -t TCP -p 3260 | Out-Null
@@ -1269,9 +1365,9 @@ function Invoke-SsyDeepAnalysis([int]$Seconds = 20) {
             $fails = @($syn.Values | Where-Object { $established -notcontains "$($_.Src)>$($_.Dst)" })
             foreach ($f in $fails) {
                 $wrong = -not (Test-SsyInSubnet $f.Src $f.Nic.Subnet)
-                Add-SsyCheck 'Spiegelstrecke' 'Fehlschlagende Anmeldeversuche' "$($f.Src) -> $($f.Dst) ($($f.Nic.Adapter))" 'Warnung' $(if ($wrong) { "Initiator $($f.Src) versucht sich anzumelden, liegt aber nicht im Subnetz der Zielkarte - Antwort kann nicht zugestellt werden" } else { "Verbindungsversuche von $($f.Src) ohne Erfolg" }) $(if ($wrong) { 'Auf der Initiator-Seite (Host/Partner) einen Netzwerkport im passenden Subnetz verwenden bzw. Netzmasken angleichen (z. B. ESXi: VMkernel-Port mit /24 im Zielnetz)' } else { 'Zielport, Firewall und iSCSI-Konfiguration prüfen' })
+                Add-SsyCheck 'Spiegelstrecke' 'Fehlschlagende Anmeldeversuche' "$($f.Src) -> $($f.Dst) ($($f.Nic.Adapter))" 'Warnung' $(if ($wrong) { (L "Initiator $($f.Src) versucht sich anzumelden, liegt aber nicht im Subnetz der Zielkarte - Antwort kann nicht zugestellt werden" "Initiator $($f.Src) tries to log in but is not in the subnet of the target adapter - the reply cannot be delivered") } else { (L "Verbindungsversuche von $($f.Src) ohne Erfolg" "Connection attempts from $($f.Src) unsuccessful") }) $(if ($wrong) { (L 'Auf der Initiator-Seite (Host/Partner) einen Netzwerkport im passenden Subnetz verwenden bzw. Netzmasken angleichen (z. B. ESXi: VMkernel-Port mit /24 im Zielnetz)' 'On the initiator side (host/partner), use a network port in the matching subnet or align the netmasks (e.g. ESXi: VMkernel port with /24 in the target network)') } else { (L 'Zielport, Firewall und iSCSI-Konfiguration prüfen' 'Check the target port, firewall and iSCSI configuration') })
             }
-            if (-not $fails.Count) { Add-SsyCheck 'Spiegelstrecke' 'Fehlschlagende Anmeldeversuche' $env:COMPUTERNAME 'OK' "Keine im Mitschnitt ($Seconds s)" }
+            if (-not $fails.Count) { Add-SsyCheck 'Spiegelstrecke' 'Fehlschlagende Anmeldeversuche' $env:COMPUTERNAME 'OK' (L "Keine im Mitschnitt ($Seconds s)" "None in the capture ($Seconds s)") }
         } finally {
             if (((pktmon status) -join ' ') -notmatch 'not running|nicht ausgef|wird nicht') { $null = & pktmon stop 2>&1 }
             $null = & pktmon filter remove 2>&1
@@ -1390,14 +1486,15 @@ function Format-SsyMeasurement($m) {
         Port = 'Name', 'Role', 'IOPS', 'MBps', 'LatMs', 'ErrorsDelta', 'BusyDelta'
         Replication = 'Name', 'MBps', 'MBToSend', 'TimeLagSec', 'InitPct', 'BufferFreePct'
     }
-    $titles = @{ Server = 'Server (Fe = Host-Zugriffe, Mirror = eingehende Spiegel-Schreibvorgänge)'; VirtualDisk = 'Virtuelle Disks'; LogicalDisk = 'Logical Disks (je Server)'; Pool = 'Disk-Pools'; PhysicalDisk = 'Pool-Disks'; Port = 'Frontend- und Spiegel-Ports'; Replication = 'Replikationen' }
+    $titles = if ($script:Lang -eq 'en') { @{ Server = 'Servers (Fe = host access, Mirror = incoming mirror writes)'; VirtualDisk = 'Virtual disks'; LogicalDisk = 'Logical disks (per server)'; Pool = 'Disk pools'; PhysicalDisk = 'Pool disks'; Port = 'Frontend and mirror ports'; Replication = 'Replications' } }
+    else { @{ Server = 'Server (Fe = Host-Zugriffe, Mirror = eingehende Spiegel-Schreibvorgänge)'; VirtualDisk = 'Virtuelle Disks'; LogicalDisk = 'Logical Disks (je Server)'; Pool = 'Disk-Pools'; PhysicalDisk = 'Pool-Disks'; Port = 'Frontend- und Spiegel-Ports'; Replication = 'Replikationen' } }
     $sb = New-Object System.Text.StringBuilder
     foreach ($k in $cols.Keys) {
         $g = @($m | Where-Object Kind -eq $k | Sort-Object @{ e = { if ($null -ne $_.IOPS) { [double]$_.IOPS } else { [double]$_.FeIOPS } }; Descending = $true }, Name); if (-not $g.Count) { continue }
-        [void]$sb.AppendLine("=== $($titles[$k]) - Intervall $($g[0].IntervalSec) s ===")
+        [void]$sb.AppendLine("=== $($titles[$k]) - $(L 'Intervall' 'interval') $($g[0].IntervalSec) s ===")
         [void]$sb.AppendLine((($g | Select-Object $cols[$k] | Format-Table -AutoSize | Out-String -Width 400).Trim())); [void]$sb.AppendLine('')
     }
-    [void]$sb.AppendLine("Einheiten: IOPS = Operationen/s, MBps = MB/s, *LatMs = mittlere Antwortzeit in ms, *Max = Spitzenwert des schlechtesten Teilintervalls (ca. $([int]$script:T.SampleSec) s, nur bei Last), *Pct = Prozent. Sortiert nach Last.")
+    [void]$sb.AppendLine((L "Einheiten: IOPS = Operationen/s, MBps = MB/s, *LatMs = mittlere Antwortzeit in ms, *Max = Spitzenwert des schlechtesten Teilintervalls (ca. $([int]$script:T.SampleSec) s, nur bei Last), *Pct = Prozent. Sortiert nach Last." "Units: IOPS = operations/s, MBps = MB/s, *LatMs = average response time in ms, *Max = peak of the worst sub-interval (approx. $([int]$script:T.SampleSec) s, only under load), *Pct = percent. Sorted by load."))
     $sb.ToString()
 }
 
@@ -1409,61 +1506,61 @@ function Test-SsyPerformance($m) {
         if ($s.FeIOPS -ge $T.MinIops) {
             $x = & $sev $s.FeLatMs $T.FeWarnMs $T.FeCritMs; $cause = @()
             foreach ($p in $srv | Where-Object { $_.Name -ne $s.Name -and $_.MirrorIOPS -ge $T.MinIops }) {
-                if ($p.MirrorLatMs -ge $T.MirrorWarnMs) { $cause += "Spiegelziel $($p.Name) braucht $($p.MirrorLatMs) ms pro Spiegel-Schreibvorgang" }
-                if ($p.PoolLatMs -ge $T.PoolWarnMs) { $cause += "Pool-Backend auf $($p.Name) braucht $($p.PoolLatMs) ms" }
+                if ($p.MirrorLatMs -ge $T.MirrorWarnMs) { $cause += (L "Spiegelziel $($p.Name) braucht $($p.MirrorLatMs) ms pro Spiegel-Schreibvorgang" "mirror target $($p.Name) needs $($p.MirrorLatMs) ms per mirror write") }
+                if ($p.PoolLatMs -ge $T.PoolWarnMs) { $cause += (L "Pool-Backend auf $($p.Name) braucht $($p.PoolLatMs) ms" "pool backend on $($p.Name) needs $($p.PoolLatMs) ms") }
             }
-            if ($s.PoolLatMs -ge $T.PoolWarnMs) { $cause += "eigenes Pool-Backend braucht $($s.PoolLatMs) ms" }
-            if ($null -ne $s.CacheWriteHitPct -and $s.CacheWriteHitPct -lt $T.CacheHitWarnPct) { $cause += "Schreib-Cache-Trefferquote nur $($s.CacheWriteHitPct) %" }
-            $line = "$($s.Name): $($s.FeIOPS) IOPS von Hosts, mittlere Antwortzeit $($s.FeLatMs) ms$(if ($null -ne $s.FeLatMsMax) { " (Spitze $($s.FeLatMsMax) ms)" })"
-            if ($x) { $why = if ($cause) { 'Wahrscheinliche Ursache: ' + ($cause -join '; ') } else { 'Keine eindeutige Ursache in Spiegel/Pool/Cache - Frontend-Netz und Host-Seite prüfen' }; Add-SsyCheck 'Leistung' 'Antwortzeit für Hosts' $s.Name $x "$($s.FeLatMs) ms bei $($s.FeIOPS) IOPS / $($s.MBps) MB/s" $why; $narr += "$line - zu hoch. $why." }
-            else { Add-SsyCheck 'Leistung' 'Antwortzeit für Hosts' $s.Name 'OK' "$($s.FeLatMs) ms bei $($s.FeIOPS) IOPS"; $narr += "$line - im grünen Bereich." }
+            if ($s.PoolLatMs -ge $T.PoolWarnMs) { $cause += (L "eigenes Pool-Backend braucht $($s.PoolLatMs) ms" "own pool backend needs $($s.PoolLatMs) ms") }
+            if ($null -ne $s.CacheWriteHitPct -and $s.CacheWriteHitPct -lt $T.CacheHitWarnPct) { $cause += (L "Schreib-Cache-Trefferquote nur $($s.CacheWriteHitPct) %" "write cache hit rate only $($s.CacheWriteHitPct) %") }
+            $line = (L "$($s.Name): $($s.FeIOPS) IOPS von Hosts, mittlere Antwortzeit $($s.FeLatMs) ms$(if ($null -ne $s.FeLatMsMax) { " (Spitze $($s.FeLatMsMax) ms)" })" "$($s.Name): $($s.FeIOPS) IOPS from hosts, average response time $($s.FeLatMs) ms$(if ($null -ne $s.FeLatMsMax) { " (peak $($s.FeLatMsMax) ms)" })")
+            if ($x) { $why = if ($cause) { (L 'Wahrscheinliche Ursache: ' 'Probable cause: ') + ($cause -join '; ') } else { (L 'Keine eindeutige Ursache in Spiegel/Pool/Cache - Frontend-Netz und Host-Seite prüfen' 'No clear cause in mirror/pool/cache - check the frontend network and host side') }; Add-SsyCheck 'Leistung' 'Antwortzeit für Hosts' $s.Name $x (L "$($s.FeLatMs) ms bei $($s.FeIOPS) IOPS / $($s.MBps) MB/s" "$($s.FeLatMs) ms at $($s.FeIOPS) IOPS / $($s.MBps) MB/s") $why; $narr += (L "$line - zu hoch. $why." "$line - too high. $why.") }
+            else { Add-SsyCheck 'Leistung' 'Antwortzeit für Hosts' $s.Name 'OK' (L "$($s.FeLatMs) ms bei $($s.FeIOPS) IOPS" "$($s.FeLatMs) ms at $($s.FeIOPS) IOPS"); $narr += (L "$line - im grünen Bereich." "$line - fine.") }
             # Mittelwert unauffällig, aber kurze Spitzen über der kritischen Grenze: Hosts spüren das als Hänger
-            if (-not $x -and $null -ne $s.FeLatMsMax -and $s.FeLatMsMax -ge $T.FeCritMs) { Add-SsyCheck 'Leistung' 'Latenzspitzen für Hosts' $s.Name 'Warnung' "Mittel $($s.FeLatMs) ms, Spitze $($s.FeLatMsMax) ms (schlechtestes von $($s.Intervals) Intervallen à ca. $([int]$T.SampleSec) s)" 'Kurzzeitige Engpässe: Messung unter Last wiederholen und Spitzen den Ebenen zuordnen (Spiegel, Pool, Disks in den Messwerten, Spalten *Max)' }
+            if (-not $x -and $null -ne $s.FeLatMsMax -and $s.FeLatMsMax -ge $T.FeCritMs) { Add-SsyCheck 'Leistung' 'Latenzspitzen für Hosts' $s.Name 'Warnung' (L "Mittel $($s.FeLatMs) ms, Spitze $($s.FeLatMsMax) ms (schlechtestes von $($s.Intervals) Intervallen à ca. $([int]$T.SampleSec) s)" "Average $($s.FeLatMs) ms, peak $($s.FeLatMsMax) ms (worst of $($s.Intervals) intervals of approx. $([int]$T.SampleSec) s)") (L 'Kurzzeitige Engpässe: Messung unter Last wiederholen und Spitzen den Ebenen zuordnen (Spiegel, Pool, Disks in den Messwerten, Spalten *Max)' 'Short bottlenecks: repeat the measurement under load and attribute the peaks to the layers (mirror, pool, disks in the measurements, columns *Max)') }
         }
         if ($s.MirrorIOPS -ge $T.MinIops) {
             $x = & $sev $s.MirrorLatMs $T.MirrorWarnMs $T.MirrorCritMs
             if ($x) {
                 $cacheOk = ($null -eq $s.CacheWriteHitPct -or $s.CacheWriteHitPct -ge $T.CacheHitWarnPct); $poolOk = ($null -eq $s.PoolLatMs -or $s.PoolLatMs -lt $T.PoolWarnMs)
-                $rec = if ($cacheOk -and $poolOk) { "Cache ($($s.CacheWriteHitPct) % Treffer) und Pool ($($s.PoolLatMs) ms) auf $($s.Name) sind unauffällig - die Zeit geht auf der Spiegelstrecke verloren (NIC-Typ, Subnetz-Design, CPU-Last, iSCSI-Einstellungen; siehe Netzwerk/Spiegelstrecke)" } else { "Ziel $($s.Name) kann nicht schnell genug aufnehmen (Cache-Treffer $($s.CacheWriteHitPct) %, Pool $($s.PoolLatMs) ms) - RAM/Cache und Backend dort prüfen" }
-                Add-SsyCheck 'Leistung' 'Spiegel-Schreiblatenz' $s.Name $x "$($s.MirrorLatMs) ms bei $($s.MirrorIOPS) Spiegel-IOPS (jeder Host-Schreibvorgang wartet darauf)" $rec
-            } else { Add-SsyCheck 'Leistung' 'Spiegel-Schreiblatenz' $s.Name 'OK' "$($s.MirrorLatMs) ms bei $($s.MirrorIOPS) IOPS" }
-            if (-not $x -and $null -ne $s.MirrorLatMsMax -and $s.MirrorLatMsMax -ge $T.MirrorCritMs) { Add-SsyCheck 'Leistung' 'Latenzspitzen Spiegel' $s.Name 'Warnung' "Mittel $($s.MirrorLatMs) ms, Spitze $($s.MirrorLatMsMax) ms (schlechtestes von $($s.Intervals) Intervallen)" 'Kurzzeitige Engpässe auf der Spiegelstrecke oder beim Spiegelziel - Netz und Ziel-Backend in diesem Zeitraum prüfen' }
+                $rec = if ($cacheOk -and $poolOk) { (L "Cache ($($s.CacheWriteHitPct) % Treffer) und Pool ($($s.PoolLatMs) ms) auf $($s.Name) sind unauffällig - die Zeit geht auf der Spiegelstrecke verloren (NIC-Typ, Subnetz-Design, CPU-Last, iSCSI-Einstellungen; siehe Netzwerk/Spiegelstrecke)" "Cache ($($s.CacheWriteHitPct) % hits) and pool ($($s.PoolLatMs) ms) on $($s.Name) are fine - the time is lost on the mirror link (NIC type, subnet design, CPU load, iSCSI settings; see Network/Mirror Link)") } else { (L "Ziel $($s.Name) kann nicht schnell genug aufnehmen (Cache-Treffer $($s.CacheWriteHitPct) %, Pool $($s.PoolLatMs) ms) - RAM/Cache und Backend dort prüfen" "Target $($s.Name) cannot absorb fast enough (cache hits $($s.CacheWriteHitPct) %, pool $($s.PoolLatMs) ms) - check RAM/cache and backend there") }
+                Add-SsyCheck 'Leistung' 'Spiegel-Schreiblatenz' $s.Name $x (L "$($s.MirrorLatMs) ms bei $($s.MirrorIOPS) Spiegel-IOPS (jeder Host-Schreibvorgang wartet darauf)" "$($s.MirrorLatMs) ms at $($s.MirrorIOPS) mirror IOPS (every host write waits for this)") $rec
+            } else { Add-SsyCheck 'Leistung' 'Spiegel-Schreiblatenz' $s.Name 'OK' (L "$($s.MirrorLatMs) ms bei $($s.MirrorIOPS) IOPS" "$($s.MirrorLatMs) ms at $($s.MirrorIOPS) IOPS") }
+            if (-not $x -and $null -ne $s.MirrorLatMsMax -and $s.MirrorLatMsMax -ge $T.MirrorCritMs) { Add-SsyCheck 'Leistung' 'Latenzspitzen Spiegel' $s.Name 'Warnung' (L "Mittel $($s.MirrorLatMs) ms, Spitze $($s.MirrorLatMsMax) ms (schlechtestes von $($s.Intervals) Intervallen)" "Average $($s.MirrorLatMs) ms, peak $($s.MirrorLatMsMax) ms (worst of $($s.Intervals) intervals)") (L 'Kurzzeitige Engpässe auf der Spiegelstrecke oder beim Spiegelziel - Netz und Ziel-Backend in diesem Zeitraum prüfen' 'Short bottlenecks on the mirror link or at the mirror target - check the network and target backend in this period') }
         }
-        if ($s.PoolIOPS -ge 1) { $x = & $sev $s.PoolLatMs $T.PoolWarnMs $T.PoolCritMs; if ($x) { Add-SsyCheck 'Leistung' 'Pool-Backend-Latenz' $s.Name $x "$($s.PoolLatMs) ms bei $($s.PoolIOPS) Ops/s" 'Darunterliegenden Speicher (RAID, Disks, Datastore) prüfen oder Last verteilen' } else { Add-SsyCheck 'Leistung' 'Pool-Backend-Latenz' $s.Name 'OK' "$($s.PoolLatMs) ms" } }
-        if ($null -ne $s.CacheWriteHitPct -and $s.CacheWriteHitPct -lt $T.CacheHitWarnPct -and ($s.FeIOPS + $s.MirrorIOPS) -ge $T.MinIops) { Add-SsyCheck 'Leistung' 'Schreib-Cache-Trefferquote' $s.Name 'Warnung' "$($s.CacheWriteHitPct) %" 'Cache läuft voll: Backend schreibt nicht schnell genug weg oder zu wenig RAM für Cache' }
-        $x = & $sev $s.PollerLoad $T.PollerWarn $T.PollerCrit; if ($x) { Add-SsyCheck 'Leistung' 'Poller-Last' $s.Name $x "$($s.PollerLoad) %" 'Mehr Poller-CPUs oder Last verteilen' }
+        if ($s.PoolIOPS -ge 1) { $x = & $sev $s.PoolLatMs $T.PoolWarnMs $T.PoolCritMs; if ($x) { Add-SsyCheck 'Leistung' 'Pool-Backend-Latenz' $s.Name $x (L "$($s.PoolLatMs) ms bei $($s.PoolIOPS) Ops/s" "$($s.PoolLatMs) ms at $($s.PoolIOPS) ops/s") (L 'Darunterliegenden Speicher (RAID, Disks, Datastore) prüfen oder Last verteilen' 'Check the underlying storage (RAID, disks, datastore) or spread the load') } else { Add-SsyCheck 'Leistung' 'Pool-Backend-Latenz' $s.Name 'OK' "$($s.PoolLatMs) ms" } }
+        if ($null -ne $s.CacheWriteHitPct -and $s.CacheWriteHitPct -lt $T.CacheHitWarnPct -and ($s.FeIOPS + $s.MirrorIOPS) -ge $T.MinIops) { Add-SsyCheck 'Leistung' 'Schreib-Cache-Trefferquote' $s.Name 'Warnung' "$($s.CacheWriteHitPct) %" (L 'Cache läuft voll: Backend schreibt nicht schnell genug weg oder zu wenig RAM für Cache' 'Cache is filling up: backend does not destage fast enough or too little RAM for cache') }
+        $x = & $sev $s.PollerLoad $T.PollerWarn $T.PollerCrit; if ($x) { Add-SsyCheck 'Leistung' 'Poller-Last' $s.Name $x "$($s.PollerLoad) %" (L 'Mehr Poller-CPUs oder Last verteilen' 'More poller CPUs or spread the load') }
     }
     if (-not ($srv | Where-Object { $_.FeIOPS -ge $T.MinIops })) {
-        $narr += "Im Messzeitraum lag kaum Host-Last an (unter $($T.MinIops) IOPS) - Antwortzeiten sind so nicht aussagekräftig. Messung unter typischer Last wiederholen."
-        Add-SsyCheck 'Leistung' 'Messung aussagekräftig' $script:Group.Caption 'Info' 'Zu wenig Host-Last im Messzeitraum' 'Messung unter typischer Last wiederholen'
+        $narr += (L "Im Messzeitraum lag kaum Host-Last an (unter $($T.MinIops) IOPS) - Antwortzeiten sind so nicht aussagekräftig. Messung unter typischer Last wiederholen." "There was hardly any host load during the measurement (below $($T.MinIops) IOPS) - response times are therefore not meaningful. Repeat the measurement under typical load.")
+        Add-SsyCheck 'Leistung' 'Messung aussagekräftig' $script:Group.Caption 'Info' (L 'Zu wenig Host-Last im Messzeitraum' 'Too little host load during the measurement') (L 'Messung unter typischer Last wiederholen' 'Repeat the measurement under typical load')
     }
     $pools = @($m | Where-Object { $_.Kind -eq 'Pool' -and $_.IOPS -ge 1 -and $_.LatMs })
     if ($pools.Count -ge 2) {
         $slow = $pools | Sort-Object LatMs -Descending | Select-Object -First 1; $fast = $pools | Sort-Object LatMs | Select-Object -First 1
-        if ($fast.LatMs -gt 0 -and ($slow.LatMs / $fast.LatMs) -ge $T.AsymmetryFactor -and $slow.LatMs -ge 5) { Add-SsyCheck 'Leistung' 'Gleichmäßige Pools' $slow.Name 'Warnung' "$([math]::Round($slow.LatMs / $fast.LatMs, 1))-mal langsamer als $($fast.Name) ($($slow.LatMs) vs. $($fast.LatMs) ms)" 'Bei gespiegelten vDisks bestimmt die langsamere Seite das Tempo - Backends angleichen' }
+        if ($fast.LatMs -gt 0 -and ($slow.LatMs / $fast.LatMs) -ge $T.AsymmetryFactor -and $slow.LatMs -ge 5) { Add-SsyCheck 'Leistung' 'Gleichmäßige Pools' $slow.Name 'Warnung' (L "$([math]::Round($slow.LatMs / $fast.LatMs, 1))-mal langsamer als $($fast.Name) ($($slow.LatMs) vs. $($fast.LatMs) ms)" "$([math]::Round($slow.LatMs / $fast.LatMs, 1)) times slower than $($fast.Name) ($($slow.LatMs) vs. $($fast.LatMs) ms)") (L 'Bei gespiegelten vDisks bestimmt die langsamere Seite das Tempo - Backends angleichen' 'With mirrored vDisks the slower side sets the pace - align the backends') }
     }
     foreach ($d in $m | Where-Object { $_.Kind -eq 'PhysicalDisk' -and $_.IOPS -ge 1 }) {
-        $x = & $sev $d.LatMs $T.DiskWarnMs $T.DiskCritMs; if ($x) { Add-SsyCheck 'Leistung' 'Disk-Latenz' $d.Name $x "$($d.LatMs) ms bei $($d.IOPS) IOPS" 'Disk/Datastore prüfen, ggf. ersetzen oder entlasten' }
+        $x = & $sev $d.LatMs $T.DiskWarnMs $T.DiskCritMs; if ($x) { Add-SsyCheck 'Leistung' 'Disk-Latenz' $d.Name $x (L "$($d.LatMs) ms bei $($d.IOPS) IOPS" "$($d.LatMs) ms at $($d.IOPS) IOPS") (L 'Disk/Datastore prüfen, ggf. ersetzen oder entlasten' 'Check the disk/datastore, replace or relieve it if needed') }
         if ($null -ne $d.QueueLen -and $d.QueueLen -ge $T.QueueWarn) {
-            $txt = "Im Mittel $($d.QueueLen) offene Aufträge (IOPS x Antwortzeit) bei $($d.IOPS) IOPS, $($d.LatMs) ms"
-            if ($d.LatMs -ge $T.DiskWarnMs) { Add-SsyCheck 'Leistung' 'Disk-Warteschlange' $d.Name 'Warnung' $txt 'Disk ist ausgelastet und antwortet langsam - Last verteilen oder schnellere Disk' }
-            else { Add-SsyCheck 'Leistung' 'Disk-Warteschlange' $d.Name 'Info' $txt 'Viele parallele Aufträge, die Disk antwortet aber noch schnell - beobachten' }
+            $txt = (L "Im Mittel $($d.QueueLen) offene Aufträge (IOPS x Antwortzeit) bei $($d.IOPS) IOPS, $($d.LatMs) ms" "On average $($d.QueueLen) outstanding requests (IOPS x response time) at $($d.IOPS) IOPS, $($d.LatMs) ms")
+            if ($d.LatMs -ge $T.DiskWarnMs) { Add-SsyCheck 'Leistung' 'Disk-Warteschlange' $d.Name 'Warnung' $txt (L 'Disk ist ausgelastet und antwortet langsam - Last verteilen oder schnellere Disk' 'Disk is saturated and responds slowly - spread the load or use a faster disk') }
+            else { Add-SsyCheck 'Leistung' 'Disk-Warteschlange' $d.Name 'Info' $txt (L 'Viele parallele Aufträge, die Disk antwortet aber noch schnell - beobachten' 'Many parallel requests, but the disk still responds quickly - keep an eye on it') }
         }
     }
     foreach ($l in $m | Where-Object Kind -eq 'LogicalDisk') {
-        if ($l.PendingToMirror -ge $T.PendingMirrorWarn) { Add-SsyCheck 'Leistung' 'Wartende Spiegel-Schreibvorgänge' $l.Name 'Warnung' "$($l.PendingToMirror) ausstehend" 'Spiegelpfad und Partner prüfen' }
-        if ($l.IOPS -ge $T.MinIops) { $x = & $sev $l.BackendLatMs $T.PoolWarnMs $T.PoolCritMs; if ($x) { Add-SsyCheck 'Leistung' 'Cache-Destage-Latenz' $l.Name $x "$($l.BackendLatMs) ms" 'Backend dieser Seite prüfen' } }
+        if ($l.PendingToMirror -ge $T.PendingMirrorWarn) { Add-SsyCheck 'Leistung' 'Wartende Spiegel-Schreibvorgänge' $l.Name 'Warnung' (L "$($l.PendingToMirror) ausstehend" "$($l.PendingToMirror) pending") (L 'Spiegelpfad und Partner prüfen' 'Check the mirror path and partner') }
+        if ($l.IOPS -ge $T.MinIops) { $x = & $sev $l.BackendLatMs $T.PoolWarnMs $T.PoolCritMs; if ($x) { Add-SsyCheck 'Leistung' 'Cache-Destage-Latenz' $l.Name $x "$($l.BackendLatMs) ms" (L 'Backend dieser Seite prüfen' 'Check the backend of this side') } }
     }
     foreach ($p in $m | Where-Object Kind -eq 'Port') {
-        if ($p.ErrorsDelta -gt 0) { Add-SsyCheck 'Leistung' 'Port-Fehler' $p.Name 'Warnung' "$($p.ErrorsDelta) Übertragungsfehler im Messintervall" 'Verkabelung, NIC, Switch-Port prüfen' }
-        if ($p.BusyDelta -gt 0) { Add-SsyCheck 'Leistung' 'Port überlastet' $p.Name 'Warnung' "$($p.BusyDelta) Busy-Antworten" 'Last auf weitere Ports verteilen' }
-        if ($p.IOPS -ge $T.MinIops -and $p.LatMs -ge $T.PortWarnMs) { Add-SsyCheck 'Leistung' 'Port-Antwortzeit' $p.Name 'Warnung' "$($p.LatMs) ms ($($p.Role)) bei $($p.IOPS) IOPS" 'Latenz entsteht hinter dem Port (Cache/Spiegel/Backend) oder im Netz' }
+        if ($p.ErrorsDelta -gt 0) { Add-SsyCheck 'Leistung' 'Port-Fehler' $p.Name 'Warnung' (L "$($p.ErrorsDelta) Übertragungsfehler im Messintervall" "$($p.ErrorsDelta) transmission errors in the measurement interval") (L 'Verkabelung, NIC, Switch-Port prüfen' 'Check cabling, NIC, switch port') }
+        if ($p.BusyDelta -gt 0) { Add-SsyCheck 'Leistung' 'Port überlastet' $p.Name 'Warnung' (L "$($p.BusyDelta) Busy-Antworten" "$($p.BusyDelta) busy responses") (L 'Last auf weitere Ports verteilen' 'Spread the load over more ports') }
+        if ($p.IOPS -ge $T.MinIops -and $p.LatMs -ge $T.PortWarnMs) { Add-SsyCheck 'Leistung' 'Port-Antwortzeit' $p.Name 'Warnung' (L "$($p.LatMs) ms ($($p.Role)) bei $($p.IOPS) IOPS" "$($p.LatMs) ms ($($p.Role)) at $($p.IOPS) IOPS") (L 'Latenz entsteht hinter dem Port (Cache/Spiegel/Backend) oder im Netz' 'Latency arises behind the port (cache/mirror/backend) or in the network') }
     }
     $topV = @($m | Where-Object { $_.Kind -eq 'VirtualDisk' -and $_.IOPS -ge $T.MinIops } | Sort-Object { [double]$_.IOPS } -Descending | Select-Object -First ([int]$T.TopN))
-    if ($topV.Count) { $narr += "Meiste Last (vDisks): " + (($topV | ForEach-Object { "$($_.Name) $($_.IOPS) IOPS/$($_.MBps) MB/s" }) -join '; ') + '.' }
+    if ($topV.Count) { $narr += (L "Meiste Last (vDisks): " "Highest load (vDisks): ") + (($topV | ForEach-Object { "$($_.Name) $($_.IOPS) IOPS/$($_.MBps) MB/s" }) -join '; ') + '.' }
     $slowL = @($m | Where-Object { $_.Kind -eq 'LogicalDisk' -and $_.IOPS -ge $T.MinIops -and $null -ne $_.WriteLatMs } | Sort-Object { [double]$_.WriteLatMs } -Descending | Select-Object -First 3)
-    if ($slowL.Count -and [double]$slowL[0].WriteLatMs -ge $T.MirrorWarnMs) { $narr += "Höchste Schreiblatenz (vDisk je Server): " + (($slowL | ForEach-Object { "$($_.Name) $($_.WriteLatMs) ms" }) -join '; ') + '.' }
-    foreach ($r in $m | Where-Object Kind -eq 'Replication') { if ($r.MBps -gt 0) { $narr += "Replikation $($r.Name): $($r.MBps) MB/s übertragen, $($r.MBToSend) MB ausstehend$(if ($r.InitPct) { ", Initialisierung $($r.InitPct) %" })." } }
+    if ($slowL.Count -and [double]$slowL[0].WriteLatMs -ge $T.MirrorWarnMs) { $narr += (L "Höchste Schreiblatenz (vDisk je Server): " "Highest write latency (vDisk per server): ") + (($slowL | ForEach-Object { "$($_.Name) $($_.WriteLatMs) ms" }) -join '; ') + '.' }
+    foreach ($r in $m | Where-Object Kind -eq 'Replication') { if ($r.MBps -gt 0) { $narr += (L "Replikation $($r.Name): $($r.MBps) MB/s übertragen, $($r.MBToSend) MB ausstehend$(if ($r.InitPct) { ", Initialisierung $($r.InitPct) %" })." "Replication $($r.Name): $($r.MBps) MB/s transferred, $($r.MBToSend) MB pending$(if ($r.InitPct) { ", initialization $($r.InitPct) %" }).") } }
     $script:PerfNarrative = $narr -join "`r`n"
 }
 #endregion
@@ -1709,39 +1806,39 @@ function New-SsyDemoResult([string]$ToolVersion = '') {
     $script:Inventory = New-Object System.Text.StringBuilder
     $script:Group = [pscustomobject]@{ Caption = 'DEMO-GROUP' }
     $c = @(
-        @('Lizenz & Software', 'Lizenzablauf', 'DEMO-GROUP', 'Warnung', 'Nächster Ablauf: in 21 Tagen', 'Lizenz rechtzeitig verlängern - abgelaufene Lizenz stoppt Server'),
+        @('Lizenz & Software', 'Lizenzablauf', 'DEMO-GROUP', 'Warnung', 'Nächster Ablauf: in 21 Tagen', (L 'Lizenz rechtzeitig verlängern - abgelaufene Lizenz stoppt Server' 'Renew the license in time - an expired license stops the servers')),
         @('Lizenz & Software', 'Lizenz-Compliance', 'DEMO-GROUP', 'OK', 'Lizenztyp: Standard', ''),
         @('Lizenz & Software', 'Gleicher Versionsstand', 'DEMO-GROUP', 'OK', 'Alle Server auf 10.0 PSP 22 (Build 15.0.2200.53414)', ''),
         @('Verfügbarkeit', 'Serverstatus', 'SDS-A', 'OK', 'Online', ''), @('Verfügbarkeit', 'Serverstatus', 'SDS-B', 'OK', 'Online', ''),
-        @('Verfügbarkeit', 'Witness (Split-Brain-Schutz)', 'DEMO-GROUP', 'Info', 'Kein Witness konfiguriert', 'Bei zwei Servern einen Witness einrichten, damit bei Verbindungsverlust automatisch die richtige Seite aktiv bleibt'),
-        @('Verfügbarkeit', 'Host erreicht beide Spiegelseiten', 'esx02.demo.local / VD-SQL01', 'Warnung', 'Aktive Pfade nur zu: SDS-A', 'Fällt dieser Server aus, verliert der Host die vDisk - Pfade zum zweiten Server herstellen'),
+        @('Verfügbarkeit', 'Witness (Split-Brain-Schutz)', 'DEMO-GROUP', 'Info', (L 'Kein Witness konfiguriert' 'No witness configured'), (L 'Bei zwei Servern einen Witness einrichten, damit bei Verbindungsverlust automatisch die richtige Seite aktiv bleibt' 'With two servers, set up a witness so that the correct side automatically stays active if the connection is lost')),
+        @('Verfügbarkeit', 'Host erreicht beide Spiegelseiten', 'esx02.demo.local / VD-SQL01', 'Warnung', 'Aktive Pfade nur zu: SDS-A', (L 'Fällt dieser Server aus, verliert der Host die vDisk - Pfade zum zweiten Server herstellen' 'If this server fails, the host loses the vDisk - establish paths to the second server')),
         @('Server & Cache', 'Schreib-Cache-Modus', 'SDS-A', 'OK', 'WritebackGlobal', ''), @('Server & Cache', 'Schreib-Cache-Modus', 'SDS-B', 'OK', 'WritebackGlobal', ''),
         @('Server & Cache', 'Freier Arbeitsspeicher', 'SDS-B', 'Warnung', '1.4 GB von 64 GB frei (2.2 %)', 'RAM erweitern oder Speicherverbraucher begrenzen'),
         @('Server & Cache', 'Cache-Größe', 'SDS-A', 'OK', '38.4 GB Cache (60 % des RAM)', ''),
-        @('Pools & Disks', 'Freie Kapazität', 'Pool1 on SDS-A', 'Warnung', '14 % frei (2.1 TB von 15.0 TB)', 'Kapazitätserweiterung planen'),
+        @('Pools & Disks', 'Freie Kapazität', 'Pool1 on SDS-A', 'Warnung', '14 % frei (2.1 TB von 15.0 TB)', (L 'Kapazitätserweiterung planen' 'Plan a capacity expansion')),
         @('Pools & Disks', 'Freie Kapazität', 'Pool1 on SDS-B', 'OK', '41 % frei (6.2 TB von 15.0 TB)', ''),
-        @('Pools & Disks', 'S.M.A.R.T.', 'Disk 7 on SDS-B', 'Kritisch', 'SMART: PredictFailure', 'Disk vorsorglich ersetzen'),
+        @('Pools & Disks', 'S.M.A.R.T.', 'Disk 7 on SDS-B', 'Kritisch', 'SMART: PredictFailure', (L 'Disk vorsorglich ersetzen' 'Replace the disk as a precaution')),
         @('vDisks & Spiegel', 'Spiegel-Resynchronisation', 'VD-FILE01 on SDS-B', 'Warnung', 'Resync läuft: 312.4 GB offen (63 %)', 'Während des Resync ist die Redundanz eingeschränkt'),
         @('vDisks & Spiegel', 'vDisk-Status', 'VD-SQL01', 'OK', 'Online, MultiPathMirrored, 2048.0 GB', ''),
         @('Host-Pfade', 'Aktive Pfade je vDisk', 'esx01.demo.local / VD-SQL01', 'OK', '4 von 4 Pfaden aktiv', ''),
-        @('Host-Pfade', 'Aktive Pfade je vDisk', 'esx02.demo.local / VD-SQL01', 'Warnung', '2 von 4 Pfaden aktiv; ohne Verbindung: SDS-B-FE1 on SDS-B, SDS-B-FE2 on SDS-B', 'Fehlende iSCSI-Sessions herstellen (Netz, Subnetze, VMkernel-Ports/Initiator-IPs, Discovery, Rescan)'),
+        @('Host-Pfade', 'Aktive Pfade je vDisk', 'esx02.demo.local / VD-SQL01', 'Warnung', '2 von 4 Pfaden aktiv; ohne Verbindung: SDS-B-FE1 on SDS-B, SDS-B-FE2 on SDS-B', (L 'Fehlende iSCSI-Sessions herstellen (Netz, Subnetze, VMkernel-Ports/Initiator-IPs, Discovery, Rescan)' 'Establish the missing iSCSI sessions (network, subnets, VMkernel ports/initiator IPs, discovery, rescan)')),
         @('Host-Pfade', 'Initiator-IPs des Hosts', 'esx02.demo.local', 'Warnung', 'Alle Sessions kommen von einer einzigen IP (10.20.1.12)', 'Zweiten iSCSI-Netzwerkport (z. B. VMkernel) im zweiten Netz anlegen'),
         @('Replikation & Schutz', 'Replikationsstatus', 'VD-SQL01', 'OK', 'Status: Replicating; Übertragung: Enabled; Fehler: keine', ''),
-        @('Replikation & Schutz', 'Replikationsrückstand', 'VD-FILE01', 'Warnung', 'Zeitversatz 42.5 min', 'Bandbreite zur DR-Seite und Puffer prüfen - bei Ausfall gingen diese Daten verloren'),
+        @('Replikation & Schutz', 'Replikationsrückstand', 'VD-FILE01', 'Warnung', 'Zeitversatz 42.5 min', (L 'Bandbreite zur DR-Seite und Puffer prüfen - bei Ausfall gingen diese Daten verloren' 'Check the bandwidth to the DR site and the buffer - this data would be lost in a failure')),
         @('Replikation & Schutz', 'Snapshots/CDP/Rollbacks', 'DEMO-GROUP', 'OK', '6 Snapshot(s), 2 vDisk-Seite(n) mit CDP, 0 Rollback(s)', ''),
-        @('Monitore & Alarme', 'Alarme letzte 24 h', 'DEMO-GROUP', 'Warnung', '12 Fehler, 31 Warnungen', 'Häufigste Fehler prüfen (Details)'),
-        @('Monitore & Alarme', 'I/O latency', 'I/O latency of Virtual Disk VD-SQL01', 'Warnung', 'The I/O latency is >= 120ms', 'Siehe DataCore-Konsole, Bereich Monitore'),
-        @('Betrieb', 'Alarmierung (E-Mail/Syslog)', 'DEMO-GROUP', 'Warnung', 'Weder E-Mail- noch Syslog-Benachrichtigung eingerichtet', 'SMTP oder Syslog einrichten, damit Ausfälle und Warnungen jemand erfährt'),
+        @('Monitore & Alarme', 'Alarme letzte 24 h', 'DEMO-GROUP', 'Warnung', '12 Fehler, 31 Warnungen', (L 'Häufigste Fehler prüfen (Details)' 'Check the most frequent errors (details)')),
+        @('Monitore & Alarme', 'I/O latency', 'I/O latency of Virtual Disk VD-SQL01', 'Warnung', 'The I/O latency is >= 120ms', (L 'Siehe DataCore-Konsole, Bereich Monitore' 'See the DataCore console, Monitors section')),
+        @('Betrieb', 'Alarmierung (E-Mail/Syslog)', 'DEMO-GROUP', 'Warnung', (L 'Weder E-Mail- noch Syslog-Benachrichtigung eingerichtet' 'Neither e-mail nor syslog notification configured'), (L 'SMTP oder Syslog einrichten, damit Ausfälle und Warnungen jemand erfährt' 'Set up SMTP or syslog so that someone learns about failures and warnings')),
         @('Betrieb', 'Uhrzeit synchron', 'SDS-B', 'OK', 'Abweichung zu diesem Server: 0.4 s', ''),
-        @('Betrieb', 'Konfigurationssicherung', 'SDS-A', 'Warnung', 'Letzte Sicherung: BACKUP_SDS-A.zip vor 38 Tag(en)', 'Konfiguration nach jeder Änderung und regelmäßig sichern'),
+        @('Betrieb', 'Konfigurationssicherung', 'SDS-A', 'Warnung', 'Letzte Sicherung: BACKUP_SDS-A.zip vor 38 Tag(en)', (L 'Konfiguration nach jeder Änderung und regelmäßig sichern' 'Back up the configuration after every change and regularly')),
         @('Windows', 'Energiesparplan', 'SDS-A', 'OK', 'Höchstleistung', ''),
         @('Windows', 'Virenschutz-Ausnahmen', 'SDS-A', 'Warnung', 'Defender-Echtzeitschutz aktiv, keine Ausnahme für DataCore-Ordner', 'Ausnahmen gemäß DataCore-Empfehlung setzen'),
         @('Windows', 'CPU-Auslastung', 'SDS-A', 'OK', '16 logische CPUs, Auslastung 38 %; 2 für DataCore-Poller reserviert', ''),
         @('Netzwerk', 'Getrennte Subnetze je Pfad', 'SDS-A', 'Warnung', 'Mehrere Karten liegen im selben IP-Netz: MR1 10.30.0.0/16 <-> MR2 10.30.0.0/16', 'Jedem Pfad ein eigenes Subnetz geben (z. B. /24 je Netz) - auf allen Servern UND auf den Hosts'),
         @('Netzwerk', 'Netzwerkkarten-Typ', 'MR1 (SDS-A-MR1, 10.30.1.11/16)', 'Warnung', 'Emulierte/ältere NIC: Intel(R) 82574L Gigabit Network Connection', 'Im Hypervisor auf VMXNET3 (paravirtualisiert) umstellen'),
-        @('Netzwerk', 'Energiesparen der Karte', 'FE1 (SDS-A-FE1, 10.20.1.11/24)', 'Warnung', 'Windows darf die Karte zum Energiesparen abschalten', 'In den Karteneigenschaften die Energiesparoption deaktivieren'),
+        @('Netzwerk', 'Energiesparen der Karte', 'FE1 (SDS-A-FE1, 10.20.1.11/24)', 'Warnung', (L 'Windows darf die Karte zum Energiesparen abschalten' 'Windows may turn off the adapter to save power'), (L 'In den Karteneigenschaften die Energiesparoption deaktivieren' 'Disable the power saving option in the adapter properties')),
         @('Netzwerk', 'DataCore-Verwaltungsport 3793', 'SDS-B', 'OK', 'sds-b.demo.local (10.10.0.12) erreichbar', ''),
-        @('Spiegelstrecke', 'Pfadtrennung Spiegel-Sessions', 'SDS-A', 'Warnung', 'Alle ausgehenden Spiegel-Sessions (10.30.1.12, 10.30.2.12) nutzen dieselbe Quell-IP 10.30.1.11 - die zweite Spiegelkarte sendet nicht', 'Spiegelnetze in getrennte Subnetze legen, damit jeder Spiegelpfad seine eigene Karte nutzt'),
+        @('Spiegelstrecke', 'Pfadtrennung Spiegel-Sessions', 'SDS-A', 'Warnung', 'Alle ausgehenden Spiegel-Sessions (10.30.1.12, 10.30.2.12) nutzen dieselbe Quell-IP 10.30.1.11 - die zweite Spiegelkarte sendet nicht', (L 'Spiegelnetze in getrennte Subnetze legen, damit jeder Spiegelpfad seine eigene Karte nutzt' 'Put the mirror networks in separate subnets so that each mirror path uses its own adapter')),
         @('Spiegelstrecke', 'Netzlaufzeit', '10.30.1.11 -> 10.30.1.12', 'OK', 'TCP-Verbindungsaufbau Port 3260: Median 0.21 ms, max 0.48 ms (20 Messungen); Ping Ø < 1 ms', ''),
         @('Spiegelstrecke', 'MTU Ende-zu-Ende', '10.30.1.11 -> 10.30.1.12', 'OK', 'MTU 9000 durchgängig', ''),
         @('Spiegelstrecke', 'Fehlschlagende Anmeldeversuche', '10.20.1.12 -> 10.20.2.11 (FE2)', 'Warnung', 'Initiator 10.20.1.12 versucht sich anzumelden, liegt aber nicht im Subnetz der Zielkarte', 'Auf der Initiator-Seite einen Netzwerkport im passenden Subnetz verwenden (z. B. ESXi: VMkernel-Port mit /24 im Zielnetz)'),

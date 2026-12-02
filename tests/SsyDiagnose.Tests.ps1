@@ -553,6 +553,103 @@ Describe 'Englische Ausgabe' {
     }
 }
 
+Describe 'Server-Eye-Überwachung' {
+    BeforeAll {
+        $script:Sensor = Join-Path $script:Root 'src\SsyServerEye.ps1'
+        function Invoke-SsySensor([string]$Dir, [int]$MaxAgeHours = 10) {
+            $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script:Sensor -Dir $Dir -MaxAgeHours $MaxAgeHours -Language de 2>&1 | Out-String
+            [pscustomobject]@{ Output = $out.Trim(); First = (($out.Trim() -split "`r?`n")[0]); ExitCode = $LASTEXITCODE }
+        }
+        function Save-SsyStatus($Status, [string]$Dir) {
+            New-Item -ItemType Directory -Path $Dir -Force | Out-Null
+            Remove-TypeData -TypeName System.Array -ErrorAction SilentlyContinue
+            [IO.File]::WriteAllText((Join-Path $Dir 'status.json'), ($Status | ConvertTo-Json -Depth 3), (New-Object Text.UTF8Encoding $true))
+        }
+        $script:DemoStatus = & $script:Core { $r = New-SsyDemoResult -ToolVersion 'test'; New-SsyMonitorStatus -Result $r -HtmlPath 'C:\x\bericht.html' -ToolVersion 'test' }
+    }
+    It 'Sensor-Skript hat keine Syntaxfehler und ist UTF-8 mit BOM' {
+        $errs = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($script:Sensor, [ref]$null, [ref]$errs)
+        $errs | Should -BeNullOrEmpty
+        ([IO.File]::ReadAllBytes($script:Sensor)[0..2] -join ',') | Should -Be '239,187,191'
+        (Get-Content $script:Sensor -Raw -Encoding UTF8) | Should -Not -Match '[\u201C\u201D\u201E\u2018\u2019\u201A]'
+    }
+    It 'Status aus einem roten Ergebnis: Exit-Code 2, Wichtigstes in der ersten Zeile' {
+        $script:DemoStatus.ExitCode | Should -Be 2
+        $script:DemoStatus.Message[0] | Should -Match '^SANsymphony DEMO-GROUP: Rot \d+/100 - 1 kritisch, \d+ Warnung'
+        $script:DemoStatus.Message[1] | Should -Match '^\[Kritisch\] S\.M\.A\.R\.T\.'
+        ($script:DemoStatus.Message -join "`n") | Should -Match '\.\.\. und \d+ weitere'
+        $script:DemoStatus.Message[-1] | Should -Be 'Bericht: C:\x\bericht.html'
+    }
+    It 'Status: Grün, aber unvollständig ergibt Exit-Code 3; kein Ergebnis ebenfalls 3' {
+        $s = & $script:Core { $r = [pscustomobject]@{ Group = 'G'; Checks = @(); Assessment = [pscustomobject]@{ Grade = 'Grün'; Score = 100; Critical = 0; Warnings = 0; Complete = $false; ToolGaps = 2 } }; New-SsyMonitorStatus -Result $r }
+        $s.ExitCode | Should -Be 3
+        $s.Message[0] | Should -Match 'Grün 100/100.*UNVOLLSTÄNDIG: 2'
+        $n = & $script:Core { New-SsyMonitorStatus -Result $null -ErrorText 'DataCore-Cmdlets fehlen' }
+        $n.ExitCode | Should -Be 3
+        $n.Message[0] | Should -Be 'SANsymphony Diagnose nicht möglich: DataCore-Cmdlets fehlen'
+    }
+    It 'Status auf Englisch' {
+        $s = & $script:Core { $script:Lang = 'en'; try { New-SsyMonitorStatus -Result (New-SsyDemoResult) } finally { $script:Lang = 'de' } }
+        $s.Message[0] | Should -Match '^SANsymphony DEMO-GROUP: Red \d+/100 - 1 critical'
+        $s.Language | Should -Be 'en'
+    }
+    It 'Sensor gibt Meldung und Exit-Code der Statusdatei weiter' {
+        $d = Join-Path $TestDrive 'se-ok'; Save-SsyStatus $script:DemoStatus $d
+        $r = Invoke-SsySensor $d
+        $r.ExitCode | Should -Be 2 -Because $r.Output
+        $r.First | Should -Match '^SANsymphony DEMO-GROUP: Rot'
+        $r.Output | Should -Match 'Stand: .*Tool test'
+    }
+    It 'Sensor meldet veraltetes Ergebnis mit Exit-Code 4' {
+        $d = Join-Path $TestDrive 'se-alt'; $s = $script:DemoStatus.PSObject.Copy(); $s.Time = (Get-Date).AddHours(-12).ToString('o'); Save-SsyStatus $s $d
+        $r = Invoke-SsySensor $d
+        $r.ExitCode | Should -Be 4 -Because $r.Output
+        $r.First | Should -Match 'letztes Ergebnis ist 12 h alt'
+        $r.Output | Should -Match 'Letzter Stand: SANsymphony DEMO-GROUP'
+    }
+    It 'Sensor ohne Statusdatei: Exit-Code 4' {
+        $r = Invoke-SsySensor (Join-Path $TestDrive 'gibtsnicht')
+        $r.ExitCode | Should -Be 4
+        $r.First | Should -Match 'kein Ergebnis'
+    }
+    It 'Sensor bei kaputter Statusdatei: Exit-Code 5' {
+        $d = Join-Path $TestDrive 'se-kaputt'; New-Item -ItemType Directory -Path $d -Force | Out-Null; Set-Content -Path (Join-Path $d 'status.json') -Value '{ kaputt'
+        $r = Invoke-SsySensor $d
+        $r.ExitCode | Should -Be 5
+        $r.First | Should -Match 'Sensorfehler'
+    }
+    It 'Monitor-Lauf ohne SANsymphony schreibt Status mit Exit-Code 3' {
+        $d = Join-Path $TestDrive 'mon'
+        $r = Invoke-SsyTool @('-Monitor', '-MonitoringDir', $d, '-SkipPerformance')
+        $r.ExitCode | Should -Be 3 -Because $r.Output
+        $st = Get-Content (Join-Path $d 'status.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        $st.ExitCode | Should -Be 3
+        "$($st.Message)" | Should -Match 'Diagnose nicht möglich'
+        (Invoke-SsySensor $d).ExitCode | Should -Be 3
+    }
+    It 'richtet die geplante Aufgabe ein und entfernt sie wieder' {
+        $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        if (-not $isAdmin) { Set-ItResult -Skipped -Because 'braucht Administratorrechte'; return }
+        $d = Join-Path $TestDrive 'mon-install'
+        try {
+            $r = Invoke-SsyTool @('-InstallMonitoring', '-MonitoringDir', $d, '-IntervalHours', '6')
+            $r.ExitCode | Should -Be 0 -Because $r.Output
+            $r.Output | Should -Match 'alle 6 h als SYSTEM'
+            $t = Get-ScheduledTask -TaskName 'SsyDiagnose Monitoring'
+            $t.Actions[0].Arguments | Should -Match '-Monitor -MonitoringDir'
+            $t.Actions[0].Arguments | Should -Match ([regex]::Escape((Join-Path $d 'SsyDiagnose.ps1')))
+            $t.Triggers[0].Repetition.Interval | Should -Be 'PT6H'
+            $t.Principal.UserId | Should -Match 'SYSTEM'
+            Test-Path (Join-Path $d 'SsyDiagnose.ps1') | Should -BeTrue
+            Test-Path (Join-Path $d 'SsyServerEye.ps1') | Should -BeTrue
+        } finally {
+            $u = Invoke-SsyTool @('-UninstallMonitoring', '-MonitoringDir', $d)
+        }
+        $u.ExitCode | Should -Be 0 -Because $u.Output
+        Get-ScheduledTask -TaskName 'SsyDiagnose Monitoring' -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+    }
+}
+
 Describe 'Kommandozeile' {
     It 'Demo-Modus ohne Oberfläche schreibt einen JSON-Bericht' {
         $json = Join-Path $TestDrive 'demo.json'; $html = Join-Path $TestDrive 'demo.html'
@@ -581,7 +678,7 @@ Describe 'Kommandozeile' {
         Test-Path $zip | Should -BeTrue -Because $out
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $z = [IO.Compression.ZipFile]::OpenRead($zip); try { $names = @($z.Entries.Name) | Sort-Object } finally { $z.Dispose() }
-        ($names -join ',') | Should -Be 'LICENSE,LIESMICH.txt,SsyDiagnose.config.example.json,SsyDiagnose.ps1,Start-SsyDiagnose.cmd'
+        ($names -join ',') | Should -Be 'LICENSE,LIESMICH.txt,SsyDiagnose.config.example.json,SsyDiagnose.ps1,SsyServerEye.ps1,Start-SsyDiagnose.cmd'
     }
     It 'baut die Oberfläche ohne Fehler auf' {
         $r = Invoke-SsyTool @('-BuildFormOnly')

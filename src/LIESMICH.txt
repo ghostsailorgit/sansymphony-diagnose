@@ -94,6 +94,18 @@ Bereich "Tool"      Abfragen, die gescheitert sind oder in dieser SANsymphony-Ve
                     und fehlende Objekteigenschaften. Diese Befunde zählen nicht zur Punktzahl;
                     gibt es welche, steht "Ergebnis unvollständig" in der Zusammenfassung.
 
+Überwachung mit Server-Eye
+--------------------------
+  powershell -ExecutionPolicy Bypass -File SsyDiagnose.ps1 -InstallMonitoring   (als Administrator)
+- Legt die geplante Aufgabe "SsyDiagnose Monitoring" an (SYSTEM, alle 4 h, -IntervalHours 1-24)
+  und kopiert Tool und Sensor nach C:\ProgramData\SsyDiagnose. Jeder Lauf schreibt Berichte nach
+  Berichte\ und status.json.
+- In Server-Eye: Sensor "Erweiterte PowerShell Skriptüberprüfung" mit dem Inhalt von
+  SsyServerEye.ps1, positiver Exit-Code 0 (Gelb nicht melden: 0 und 1).
+  Exit-Codes: 0 Grün, 1 Gelb, 2 Rot, 3 unvollständig/nicht möglich, 4 kein aktuelles Ergebnis,
+  5 Sensorfehler.
+- Entfernen: SsyDiagnose.ps1 -UninstallMonitoring (Berichte und Konfiguration bleiben).
+
 Hinweis: Netzwerk-, Windows- und Sitzungsprüfungen gelten für den Server, auf dem das Tool
 läuft. Für ein vollständiges Bild auf jedem Server der Gruppe ausführen.
 Voraussetzungen: Windows PowerShell 5.1, Administratorrechte, DataCore-PowerShell-Cmdlets.
@@ -103,6 +115,7 @@ Neu in 1.2.0
 - Oberfläche und Berichte auf Deutsch und Englisch. Standard: Windows-Sprache; umschaltbar mit
   -Language de|en, "Sprache" in der Konfigurationsdatei oder der Sprachauswahl in der Oberfläche.
   JSON-Berichte und Ausnahmelisten bleiben sprachunabhängig.
+- Überwachung mit Server-Eye: geplante Aufgabe (-InstallMonitoring) und Sensor SsyServerEye.ps1.
 
 Neu in 1.1.0 (Details: CHANGELOG im Repository)
 -----------------------------------------------

@@ -101,6 +101,7 @@ Weitere Funktionen: Ampel mit Punktzahl, Kacheln je Bereich (Klick filtert), Ges
 | `-ImportRaw datei.zip` | gespeicherte Rohdaten offline auswerten (kein SANsymphony, keine Adminrechte nötig) |
 | `-ConfigPath datei.json` | Schwellwerte und Ausnahmeliste (Standard: `SsyDiagnose.config.json` neben dem Skript) |
 | `-MergeReports a.json,b.json` | Gruppenbericht aus den JSON-Berichten aller Server einer Gruppe |
+| `-InstallMonitoring` / `-UninstallMonitoring` | geplante Aufgabe für die Überwachung (Server-Eye) einrichten / entfernen |
 | `-Language de\|en` | Sprache von Oberfläche und Bericht (Standard: Windows-Sprache; auch `"Sprache"` in der Konfigurationsdatei) |
 
 ### Konfiguration und Ausnahmeliste
@@ -138,6 +139,26 @@ Mit **Rohdaten speichern** (Oberfläche) bzw. `-ExportRaw` zeichnet das Tool all
 ```
 
 Offline entfallen die Prüfungen, die den Server selbst brauchen (Windows, Netzwerkkarten, Spiegelstrecke, Uhrzeit); der Bericht weist das im Bereich **Tool** aus. Alter von Lizenz, Alarmen und Snapshots wird auf den Zeitpunkt der Aufzeichnung bezogen.
+
+### Überwachung mit Server-Eye
+
+Die Diagnose dauert mit Leistungsmessung rund zwei Minuten – zu lange für einen Server-Eye-Sensor. Deshalb läuft sie als geplante Aufgabe, und der Sensor liest nur das Ergebnis:
+
+```powershell
+.\SsyDiagnose.ps1 -InstallMonitoring            # als Administrator; alle 4 h, -IntervalHours 1-24
+.\SsyDiagnose.ps1 -UninstallMonitoring          # Aufgabe entfernen (Berichte bleiben)
+```
+
+`-InstallMonitoring` kopiert Tool und Sensor nach `C:\ProgramData\SsyDiagnose` und legt die Aufgabe „SsyDiagnose Monitoring“ als SYSTEM an. Jeder Lauf schreibt den HTML-/JSON-Bericht nach `Berichte\` (die letzten 42 bleiben) und `status.json`. In Server-Eye einen Sensor **„Erweiterte PowerShell Skriptüberprüfung“** mit dem Inhalt von `SsyServerEye.ps1` anlegen und **0** als positiven Exit-Code eintragen (wer Gelb nicht melden möchte: 0 und 1).
+
+| Exit-Code | Bedeutung |
+|---|---|
+| 0 / 1 / 2 | Grün / Gelb / Rot |
+| 3 | Ergebnis unvollständig oder Diagnose nicht möglich |
+| 4 | kein aktuelles Ergebnis (älter als 10 h, `-MaxAgeHours`) – geplante Aufgabe prüfen |
+| 5 | Sensorfehler |
+
+Die erste Zeile der Meldung nennt Ampel, Punkte und Anzahl der Befunde, darunter stehen die wichtigsten Befunde und der Pfad zum HTML-Bericht. Befunde, die in der Oberfläche akzeptiert werden, landen in `C:\ProgramData\SsyDiagnose\SsyDiagnose.config.json` und wirken ab dem nächsten Lauf (sofort: `Start-ScheduledTask -TaskName 'SsyDiagnose Monitoring'`).
 
 Exit-Code ohne Oberfläche (für geplante Aufgaben und Monitoring): `0` = Grün, `1` = Gelb, `2` = Rot, `3` = Diagnose nicht möglich (z. B. keine Administratorrechte).
 

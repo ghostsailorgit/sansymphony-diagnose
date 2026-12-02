@@ -1,7 +1,7 @@
 ﻿#requires -Version 5.1
 <#
 .SYNOPSIS
-    SANsymphony Diagnose 1.1.0 - prüft einen DataCore-SANsymphony-Server und seine Gruppe umfassend,
+    SANsymphony Diagnose 1.2.0 - prüft einen DataCore-SANsymphony-Server und seine Gruppe umfassend,
     bewertet alle Ergebnisse je Bereich und gibt eine Gesamteinschätzung ab.
     Community-Werkzeug, kein offizielles Produkt der DataCore Software Corporation.
 
@@ -18,6 +18,9 @@
       .\SsyDiagnose.ps1 -Demo
     Sprache: -Language de|en (Standard: Windows-Sprache; Deutsch nur bei deutschem Windows).
     Exit-Code ohne Oberfläche: 0 = Grün, 1 = Gelb, 2 = Rot, 3 = Diagnose nicht möglich.
+    Überwachung (z. B. Server-Eye): -InstallMonitoring richtet eine geplante Aufgabe ein (SYSTEM, alle 4 h, -IntervalHours),
+      die mit -Monitor Berichte und status.json nach C:\ProgramData\SsyDiagnose schreibt; SsyServerEye.ps1 liest status.json.
+      -UninstallMonitoring entfernt die Aufgabe.
 #>
 [CmdletBinding()]
 param(
@@ -35,12 +38,21 @@ param(
     [string]$ConfigPath,
     [string[]]$MergeReports,
     [ValidateSet('de', 'en')][string]$Language,
+    [switch]$Monitor,
+    [switch]$InstallMonitoring,
+    [switch]$UninstallMonitoring,
+    [string]$MonitoringDir,
+    [ValidateRange(1, 24)][int]$IntervalHours = 4,
     [switch]$BuildFormOnly
 )
 
 $ToolVersion = '1.2.0'
 # Konfiguration (Schwellwerte, Ausnahmeliste): -ConfigPath oder SsyDiagnose.config.json neben dem Skript
 if (-not $ConfigPath -and $PSScriptRoot) { $cfgDefault = Join-Path $PSScriptRoot 'SsyDiagnose.config.json'; if (Test-Path $cfgDefault) { $ConfigPath = $cfgDefault } }
+# Überwachungsordner (geplante Aufgabe, Server-Eye). Liegt dort eine Konfiguration, gilt sie auch für Läufe von anderswo -
+# so wirken in der Oberfläche akzeptierte Befunde auch in der Überwachung.
+if (-not $MonitoringDir) { $MonitoringDir = Join-Path $env:ProgramData 'SsyDiagnose' }
+if (-not $ConfigPath) { $cfgMon = Join-Path $MonitoringDir 'SsyDiagnose.config.json'; if (Test-Path $cfgMon) { $ConfigPath = $cfgMon } }
 # Anzeigesprache (de/en): -Language, sonst "Sprache" bzw. "Language" in der Konfigurationsdatei, sonst die Windows-Sprache
 # (deutsches Windows -> Deutsch, sonst Englisch). Interne Schlüssel (Status, Bereich, Prüfung, Ampel) bleiben immer deutsch,
 # damit Ausnahmelisten, Vergleiche mit älteren Berichten und JSON-Auswertungen unabhängig von der Anzeigesprache funktionieren.
@@ -1919,6 +1931,29 @@ function Merge-SsyResults($Results, [string]$ToolVersion = '') {
 function ConvertTo-SsyCsvRows {
     process { $_ | Select-Object @{ n = 'Status'; e = { Get-SsyLabel $_.Status } }, Points, @{ n = 'Category'; e = { Get-SsyLabel $_.Category } }, @{ n = 'Check'; e = { Get-SsyLabel $_.Check } }, Object, Result, Recommendation, Details }
 }
+# Status für den Server-Eye-Sensor (status.json): Exit-Code und fertige Meldung, wichtigste Information in der ersten Zeile.
+# Exit-Codes: 0 Grün, 1 Gelb, 2 Rot, 3 Ergebnis unvollständig (sonst Grün) oder Diagnose nicht möglich.
+function New-SsyMonitorStatus($Result, [string]$ErrorText = '', [string]$HtmlPath = '', [string]$JsonPath = '', [string]$ToolVersion = '') {
+    $lines = New-Object System.Collections.Generic.List[string]
+    $grade = $null; $score = $null; $complete = $false; $group = ''
+    if ($Result) {
+        $a = $Result.Assessment; $grade = "$($a.Grade)"; $score = $a.Score; $complete = [bool]$a.Complete; $group = "$($Result.Group)"
+        $code = if ($grade -eq 'Rot') { 2 } elseif ($grade -eq 'Gelb') { 1 } elseif (-not $complete) { 3 } else { 0 }
+        $head = "SANsymphony $($group): $(Get-SsyLabel $grade) $score/100 - $($a.Critical) $(L 'kritisch' 'critical'), $($a.Warnings) $(L 'Warnung(en)' 'warning(s)')"
+        if (-not $complete) { $head += L " - UNVOLLSTÄNDIG: $($a.ToolGaps) Prüfung(en) nicht möglich" " - INCOMPLETE: $($a.ToolGaps) check(s) not possible" }
+        $lines.Add($head)
+        $bad = @($Result.Checks | Where-Object { [int]$_.Rank -ge 2 -and $_.Category -ne 'Tool' } | Sort-Object @{ e = { [int]$_.Rank }; Descending = $true })
+        foreach ($c in @($bad | Select-Object -First 8)) { $lines.Add("[$(Get-SsyLabel $c.Status)] $(Get-SsyLabel $c.Check) - $($c.Object): $(Get-SsyShort "$($c.Result)" 160)") }
+        if ($bad.Count -gt 8) { $lines.Add((L "... und $($bad.Count - 8) weitere" "... and $($bad.Count - 8) more")) }
+    } else {
+        $code = 3
+        $lines.Add((L "SANsymphony Diagnose nicht möglich: $ErrorText" "SANsymphony diagnosis not possible: $ErrorText"))
+    }
+    if ($Result -and $ErrorText) { $lines.Add((L "Hinweis: $ErrorText" "Note: $ErrorText")) }
+    if ($HtmlPath) { $lines.Add((L "Bericht: $HtmlPath" "Report: $HtmlPath")) }
+    [pscustomobject]@{ Format = 1; ToolVersion = $ToolVersion; Language = $script:Lang; Time = (Get-Date).ToString('o'); Computer = $env:COMPUTERNAME; Group = $group
+        ExitCode = $code; Grade = $grade; Score = $score; Complete = $complete; Message = [string[]]$lines.ToArray(); ReportHtml = $HtmlPath; ReportJson = $JsonPath }
+}
 function ConvertTo-SsyJson($Result) {
     # Windows PowerShell 5.1 schreibt Arrays sonst als {"value":[...],"Count":n}
     Remove-TypeData -TypeName System.Array -ErrorAction SilentlyContinue
@@ -2052,7 +2087,8 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
     $grid.Add_SelectionChanged({ & $showDetail })
 
     # --- Befund akzeptieren: schreibt eine Ausnahme in die Konfigurationsdatei und bewertet das aktuelle Ergebnis sofort neu
-    $cfgPath = { if ($ConfigPath) { $ConfigPath } else { Join-Path $PSScriptRoot 'SsyDiagnose.config.json' } }
+    # Ohne Konfiguration: bei eingerichteter Überwachung deren Konfiguration (akzeptierte Befunde wirken dann auch dort), sonst neben dem Skript
+    $cfgPath = { if ($ConfigPath) { $ConfigPath } elseif (Test-Path (Join-Path $MonitoringDir 'SsyDiagnose.ps1')) { Join-Path $MonitoringDir 'SsyDiagnose.config.json' } else { Join-Path $PSScriptRoot 'SsyDiagnose.config.json' } }
     # Dialog getrennt aufgebaut, damit -BuildFormOnly (CI) ihn unsichtbar mitprüfen kann. Die Handler greifen über Tag/Absender
     # auf die Steuerelemente zu, nicht über Variablen - die Funktion ist beim Klick bereits beendet.
     $newAcceptDialog = {
@@ -2257,6 +2293,67 @@ function Show-SsyGuiLoop($Result = $null, [switch]$Demo) {
 # ============================================================================
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if ($BuildFormOnly) { Show-SsyGui -NoShow; return }
+
+$taskName = 'SsyDiagnose Monitoring'
+if ($InstallMonitoring -or $UninstallMonitoring) {
+    # Geplante Aufgabe für die Überwachung (Server-Eye) einrichten oder entfernen; Exit-Code 0 = erledigt, 3 = Fehler
+    if (-not $isAdmin) { Write-Host (L 'FEHLER: Das Einrichten der Überwachung benötigt Administratorrechte.' 'ERROR: setting up monitoring needs administrator rights.') -ForegroundColor Red; exit 3 }
+    try {
+        if ($UninstallMonitoring) {
+            if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) { Unregister-ScheduledTask -TaskName $taskName -Confirm:$false; L "Geplante Aufgabe '$taskName' entfernt." "Scheduled task '$taskName' removed." }
+            else { L "Geplante Aufgabe '$taskName' ist nicht eingerichtet." "Scheduled task '$taskName' is not set up." }
+            L "Berichte, status.json und Konfiguration in $MonitoringDir bleiben erhalten (bei Bedarf von Hand löschen)." "Reports, status.json and configuration in $MonitoringDir are kept (delete manually if needed)."
+            exit 0
+        }
+        New-Item -ItemType Directory -Path (Join-Path $MonitoringDir 'Berichte') -Force | Out-Null
+        # Tool und Sensor in den Überwachungsordner kopieren: die Aufgabe hängt so nicht am Ablageort des ZIPs (z. B. Downloads)
+        $full = { param($p) [IO.Path]::GetFullPath($p) }
+        $target = Join-Path $MonitoringDir 'SsyDiagnose.ps1'
+        if ((& $full $PSCommandPath) -ne (& $full $target)) { Copy-Item -Path $PSCommandPath -Destination $target -Force }
+        $sensorSrc = Join-Path $PSScriptRoot 'SsyServerEye.ps1'; $sensor = Join-Path $MonitoringDir 'SsyServerEye.ps1'
+        if ((Test-Path $sensorSrc) -and (& $full $sensorSrc) -ne (& $full $sensor)) { Copy-Item -Path $sensorSrc -Destination $sensor -Force }
+        $cfgTarget = Join-Path $MonitoringDir 'SsyDiagnose.config.json'
+        if ($ConfigPath -and (Test-Path $ConfigPath) -and -not (Test-Path $cfgTarget)) { Copy-Item -Path $ConfigPath -Destination $cfgTarget }
+        $argText = "-NoProfile -ExecutionPolicy Bypass -File `"$target`" -Monitor -MonitoringDir `"$MonitoringDir`" -Seconds $Seconds" + $(if ($SkipPerformance) { ' -SkipPerformance' }) + $(if ($Language) { " -Language $Language" })
+        $action = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -Argument $argText -WorkingDirectory $MonitoringDir
+        $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) -RepetitionInterval (New-TimeSpan -Hours $IntervalHours)
+        $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+        $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force `
+            -Description (L 'SANsymphony Diagnose für die Überwachung (Server-Eye): schreibt Berichte und status.json' 'SANsymphony Diagnose for monitoring (Server-Eye): writes reports and status.json') | Out-Null
+        L "Geplante Aufgabe '$taskName' eingerichtet: alle $IntervalHours h als SYSTEM, erster Lauf in etwa 2 Minuten." "Scheduled task '$taskName' set up: every $IntervalHours h as SYSTEM, first run in about 2 minutes."
+        L "Ordner: $MonitoringDir (Berichte\, status.json$(if (Test-Path $cfgTarget) { ', SsyDiagnose.config.json' }))" "Folder: $MonitoringDir (Berichte\, status.json$(if (Test-Path $cfgTarget) { ', SsyDiagnose.config.json' }))"
+        L "Server-Eye: Sensor 'Erweiterte PowerShell Skriptüberprüfung' mit dem Inhalt von $sensor, positiver Exit-Code 0 (Gelb nicht melden: 0 und 1)." "Server-Eye: sensor 'Advanced PowerShell script check' with the content of $sensor, positive exit code 0 (do not alert on yellow: 0 and 1)."
+        L "Sofort ausführen: Start-ScheduledTask -TaskName '$taskName'" "Run now: Start-ScheduledTask -TaskName '$taskName'"
+        exit 0
+    } catch { Write-Host (L "FEHLER: Überwachung nicht eingerichtet: $($_.Exception.Message)" "ERROR: monitoring not set up: $($_.Exception.Message)") -ForegroundColor Red; exit 3 }
+}
+
+if ($Monitor) {
+    # Lauf der geplanten Aufgabe: HTML-/JSON-Bericht und status.json für den Server-Eye-Sensor. Exit-Code wie status.json.
+    . ([scriptblock]::Create($CoreScript))
+    $repDir = Join-Path $MonitoringDir 'Berichte'; $statusPath = Join-Path $MonitoringDir 'status.json'
+    $utf8 = New-Object Text.UTF8Encoding $true
+    New-Item -ItemType Directory -Path $repDir -Force | Out-Null
+    $r = $null; $err = ''; $html = ''; $json = ''
+    try {
+        if (-not $isAdmin) { throw (L 'Administratorrechte fehlen' 'administrator rights missing') }
+        $r = Invoke-SsyDiagnosis -Seconds $Seconds -SkipPerformance:$SkipPerformance -ToolVersion $ToolVersion -ConfigPath $ConfigPath
+    } catch { $err = "$($_.Exception.Message)" }
+    if ($r) {
+        $base = Join-Path $repDir "SsyDiagnose_$($env:COMPUTERNAME)_$(Get-Date -Format yyyyMMdd_HHmm)"
+        try { [IO.File]::WriteAllText("$base.html", (ConvertTo-SsyHtml $r), $utf8); $html = "$base.html"; [IO.File]::WriteAllText("$base.json", (ConvertTo-SsyJson $r), $utf8); $json = "$base.json" }
+        catch { $err = L "Bericht nicht gespeichert: $($_.Exception.Message)" "Report not saved: $($_.Exception.Message)" }
+        # Aufräumen: je Format die letzten 42 Berichte behalten (eine Woche bei 4 h)
+        foreach ($ext in 'html', 'json') { Get-ChildItem -Path $repDir -Filter "SsyDiagnose_*.$ext" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -Skip 42 | Remove-Item -Force -ErrorAction SilentlyContinue }
+    }
+    $st = New-SsyMonitorStatus -Result $r -ErrorText $err -HtmlPath $html -JsonPath $json -ToolVersion $ToolVersion
+    # Erst vollständig in eine temporäre Datei schreiben, dann ersetzen: der Sensor liest nie eine halbe Datei
+    Remove-TypeData -TypeName System.Array -ErrorAction SilentlyContinue
+    $tmp = "$statusPath.tmp"; [IO.File]::WriteAllText($tmp, ($st | ConvertTo-Json -Depth 3), $utf8); Move-Item -Path $tmp -Destination $statusPath -Force
+    $st.Message -join "`r`n"
+    exit $st.ExitCode
+}
 
 if ($Demo -or $CaptureDir) {
     # Demo-Modus: braucht weder SANsymphony noch Administratorrechte

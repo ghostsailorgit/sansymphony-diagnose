@@ -1453,6 +1453,62 @@ function Test-SsyPerformance($m) {
 #endregion
 
 #region Bewertung, Vergleich, Bericht
+# Punktzahl: Abzug je ART von Befund (Prüfung), nicht je Objekt - kritisch 20 (max. 60), Warnung 3 (max. 45), Hinweis 1 (max. 5).
+# Tool-Befunde und akzeptierte Befunde (Status OK) zählen nicht.
+$script:ScoreRules = @{ Kritisch = @{ Points = 20; Max = 60 }; Warnung = @{ Points = 3; Max = 45 }; Info = @{ Points = 1; Max = 5 } }
+function Get-SsyScore($Checks) {
+    $c = @($Checks | Where-Object { $_.Category -ne 'Tool' })
+    $score = 100
+    foreach ($st in 'Kritisch', 'Warnung', 'Info') {
+        $n = @($c | Where-Object Status -eq $st | Select-Object -ExpandProperty Check -Unique).Count
+        $score -= [math]::Min($script:ScoreRules[$st].Max, $script:ScoreRules[$st].Points * $n)
+    }
+    [int][math]::Max(0, $score)
+}
+function Get-SsyGrade($Checks) {
+    $c = @($Checks | Where-Object { $_.Category -ne 'Tool' })
+    if (@($c | Where-Object Status -eq 'Kritisch').Count) { 'Rot' } elseif (@($c | Where-Object Status -eq 'Warnung').Count) { 'Gelb' } else { 'Grün' }
+}
+# Aufschlüsselung: Abzug je Status und je Prüfung, dazu was das Beheben (oder Akzeptieren) aller Objekte einer Prüfung brächte.
+# Wegen der Obergrenzen kann das weniger sein als der Nennwert (z. B. 7 Hinweis-Prüfungen, aber höchstens 5 Punkte Abzug).
+function Get-SsyScoreBreakdown($Checks) {
+    $c = @($Checks | Where-Object { $_.Category -ne 'Tool' })
+    $score = Get-SsyScore $c
+    $rows = foreach ($g in @($c | Where-Object { $_.Rank -ge 1 } | Group-Object Status, Check)) {
+        $f = $g.Group[0]
+        $rest = @($c | Where-Object { -not ($_.Status -eq $f.Status -and $_.Check -eq $f.Check) })
+        $after = Get-SsyScore $rest
+        [pscustomobject]@{ Status = $f.Status; Rank = $f.Rank; Check = $f.Check; Category = (@($g.Group | ForEach-Object { $_.Category } | Sort-Object -Unique) -join ', ')
+            Objects = $g.Count; Points = $script:ScoreRules[$f.Status].Points; Gain = $after - $score; ScoreAfter = $after; GradeAfter = (Get-SsyGrade $rest) }
+    }
+    $sums = foreach ($st in 'Kritisch', 'Warnung', 'Info') {
+        $n = @($rows | Where-Object Status -eq $st).Count
+        [pscustomobject]@{ Status = $st; Checks = $n; Nominal = $script:ScoreRules[$st].Points * $n; Deduction = [math]::Min($script:ScoreRules[$st].Max, $script:ScoreRules[$st].Points * $n); Max = $script:ScoreRules[$st].Max }
+    }
+    [pscustomobject]@{ Score = $score; Totals = @($sums); Items = @($rows | Sort-Object @{ Expression = 'Gain'; Descending = $true }, @{ Expression = 'Rank'; Descending = $true }, Check) }
+}
+function Format-SsyScoreBreakdown($B) {
+    $sb = New-Object System.Text.StringBuilder
+    $label = @{ Kritisch = 'kritisch'; Warnung = 'mit Warnung'; Info = 'mit Hinweis' }
+    $parts = @(foreach ($t in $B.Totals | Where-Object Checks) { "$($t.Deduction) ($($t.Checks) Prüfung(en) $($label[$t.Status])$(if ($t.Nominal -gt $t.Max) { ", höchstens $($t.Max)" }))" })
+    [void]$sb.AppendLine("Punkte: 100$(if ($parts.Count) { ' - ' + ($parts -join ' - ') }) = $($B.Score)")
+    [void]$sb.AppendLine('Abzug je Art von Befund (Prüfung), nicht je Objekt: kritisch 20 (höchstens 60), Warnung 3 (höchstens 45), Hinweis 1 (höchstens 5).')
+    $show = @($B.Items | Where-Object { $_.Gain -gt 0 -or $_.Status -ne 'Info' })
+    if ($show.Count) {
+        [void]$sb.AppendLine('Was das Beheben bringt (alle Objekte der Prüfung; per Ausnahmeliste akzeptieren zählt genauso):')
+        foreach ($i in $show) {
+            $obj = if ($i.Objects -gt 1) { "$($i.Objects) Objekte" } else { '1 Objekt' }
+            $gain = if ($i.Gain -gt 0) { "+$($i.Gain) -> $($i.ScoreAfter) Punkte" } else { "+0 (Obergrenze für $($label[$i.Status]) erreicht)" }
+            [void]$sb.AppendLine("  $gain, Ampel $($i.GradeAfter): [$($i.Status)] $($i.Check) ($obj)")
+        }
+    }
+    $infoT = $B.Totals | Where-Object Status -eq 'Info'
+    $infoZero = @($B.Items | Where-Object { $_.Status -eq 'Info' -and $_.Gain -le 0 })
+    if ($infoZero.Count) {
+        [void]$sb.AppendLine("  Hinweise: $($infoT.Checks) Prüfungen, aber höchstens $($infoT.Max) Punkte Abzug - einzelne Hinweise zu beheben bringt erst Punkte, sobald höchstens $($infoT.Max) Hinweis-Prüfungen übrig sind ($(@($infoZero | ForEach-Object { $_.Check }) -join ', ')).")
+    }
+    $sb.ToString().TrimEnd()
+}
 function Get-SsyAssessment {
     # Tool-Befunde (Abfrage gescheitert, Eigenschaft fehlt) sagen nichts über die Umgebung aus: Sie gehen nicht in
     # Ampel und Punktzahl ein, machen aber in der Zusammenfassung deutlich, dass das Ergebnis unvollständig ist.
@@ -1461,10 +1517,9 @@ function Get-SsyAssessment {
     $toolGaps = @($all | Where-Object { $_.Category -eq 'Tool' -and $_.Rank -ge 1 })
     $cnt ={ param($st) @($c | Where-Object Status -eq $st).Count }
     $crit = & $cnt 'Kritisch'; $warn = & $cnt 'Warnung'; $info = & $cnt 'Info'; $ok = & $cnt 'OK'
-    $dist = { param($st) @($c | Where-Object Status -eq $st | Select-Object -ExpandProperty Check -Unique).Count }
-    # Abzug je ART von Befund (nicht je Objekt): kritisch 20 (max. 60), Warnung 3 (max. 45), Hinweis 1 (max. 5)
-    $score = [int][math]::Max(0, 100 - [math]::Min(60, 20 * (& $dist 'Kritisch')) - [math]::Min(45, 3 * (& $dist 'Warnung')) - [math]::Min(5, (& $dist 'Info')))
-    $grade = if ($crit) { 'Rot' } elseif ($warn) { 'Gelb' } else { 'Grün' }
+    $breakdown = Get-SsyScoreBreakdown $c
+    $score = $breakdown.Score
+    $grade = Get-SsyGrade $c
     $cats = foreach ($cat in $script:Categories) {
         $g = @($all | Where-Object Category -eq $cat); if (-not $g.Count) { continue }
         $worst = ($g | Sort-Object Rank -Descending | Select-Object -First 1).Status
@@ -1484,7 +1539,9 @@ function Get-SsyAssessment {
     [void]$sb.AppendLine("Verfügbarkeit: $(& $area @('Verfügbarkeit','vDisks & Spiegel','Host-Pfade'))  |  Leistung: $(& $area @('Leistung','Spiegelstrecke','Server & Cache'))  |  Schutz/DR: $(& $area @('Replikation & Schutz'))  |  Betrieb: $(& $area @('Betrieb','Lizenz & Software','Monitore & Alarme','Windows','Netzwerk','Pools & Disks'))")
     if ($script:PerfNarrative) { [void]$sb.AppendLine(''); [void]$sb.AppendLine('Leistung:'); [void]$sb.AppendLine($script:PerfNarrative) }
     if ($top) { [void]$sb.AppendLine(''); [void]$sb.AppendLine('Wichtigste Maßnahmen:'); $i = 1; foreach ($t in $top) { [void]$sb.AppendLine("$i. $t"); $i++ } }
-    [pscustomobject]@{ Grade = $grade; Score = $score; Critical = $crit; Warnings = $warn; Infos = $info; Ok = $ok; ToolGaps = $toolGaps.Count; Complete = (-not $toolGaps.Count); Categories = @($cats); Summary = $sb.ToString().TrimEnd() }
+    [void]$sb.AppendLine(''); [void]$sb.AppendLine((Format-SsyScoreBreakdown $breakdown))
+    [pscustomobject]@{ Grade = $grade; Score = $score; Critical = $crit; Warnings = $warn; Infos = $info; Ok = $ok; ToolGaps = $toolGaps.Count; Complete = (-not $toolGaps.Count); Categories = @($cats)
+        ScoreBreakdown = @($breakdown.Items | Select-Object Status, Check, Category, Objects, Points, Gain, ScoreAfter, GradeAfter); Summary = $sb.ToString().TrimEnd() }
 }
 
 function Get-SsyArray($x) { if ($null -ne $x -and $x.PSObject.Properties['value'] -and $x.PSObject.Properties['Count'] -and -not ($x -is [array])) { @($x.value) } else { @($x) } }

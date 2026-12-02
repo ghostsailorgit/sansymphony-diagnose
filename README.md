@@ -169,7 +169,7 @@ Netzwerk-, Windows- und Session-Prüfungen gelten für den Server, auf dem das T
 
 **Funktioniert das auch für Hyper-converged / VM-basierte Installationen?** Ja. Bei virtuellen SANsymphony-Servern prüft das Tool zusätzlich NIC-Typ (VMXNET3) und weist auf Reservierungen hin.
 
-**Wie werden Punkte vergeben?** Abzug je *Art* von Befund (nicht je Objekt): kritisch −20 (max. −60), Warnung −3 (max. −45), Hinweis −1 (max. −5). Ampel: Rot bei kritischem Befund, Gelb bei Warnungen, sonst Grün.
+**Wie werden Punkte vergeben?** Abzug je *Art* von Befund (nicht je Objekt): kritisch −20 (max. −60), Warnung −3 (max. −45), Hinweis −1 (max. −5). Ampel: Rot bei kritischem Befund, Gelb bei Warnungen, sonst Grün. Am Ende der Gesamteinschätzung steht die Rechnung (z. B. `100 - 20 - 9 - 5 = 66`) und je Prüfung, wie viele Punkte und welche Ampel das Beheben bzw. Akzeptieren brächte – wegen der Obergrenzen kann das weniger sein als der Nennwert. Im JSON unter `Assessment.ScoreBreakdown`.
 
 ## Mitmachen
 

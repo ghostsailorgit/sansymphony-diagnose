@@ -161,6 +161,38 @@ Describe 'Bewertung' {
         $a.ToolGaps | Should -Be 1
         $a.Summary | Should -Match 'unvollständig'
     }
+    It 'schlüsselt die Punkte auf und nennt, was das Beheben bringt (Beispiel HCI-Feldtest: 66 Punkte)' {
+        $a = & $script:Core {
+            $script:Checks = New-Object System.Collections.Generic.List[object]; $script:PerfNarrative = ''
+            Add-SsyCheck 'Monitore & Alarme' 'Port-Status' 'Port 13' 'Kritisch' 'Link down'
+            foreach ($w in 'Alarmierung', 'Sicherung', 'Virenschutz') { Add-SsyCheck 'Betrieb' $w 'o' 'Warnung' 'x' 'y' }
+            foreach ($i in 1..7) { Add-SsyCheck 'Betrieb' "Hinweis $i" 'o' 'Info' 'x' }
+            Add-SsyCheck 'Betrieb' 'Hinweis 1' 'zweites Objekt' 'Info' 'x'
+            Add-SsyCheck 'Betrieb' 'Akzeptiert' 'o' 'OK' 'x'
+            Get-SsyAssessment
+        }
+        $a.Score | Should -Be 66
+        $p = $a.ScoreBreakdown | Where-Object Check -eq 'Port-Status'
+        $p.Gain | Should -Be 20; $p.ScoreAfter | Should -Be 86; $p.GradeAfter | Should -Be 'Gelb'
+        $w = $a.ScoreBreakdown | Where-Object Check -eq 'Alarmierung'
+        $w.Gain | Should -Be 3; $w.GradeAfter | Should -Be 'Rot'
+        ($a.ScoreBreakdown | Where-Object Check -eq 'Hinweis 1').Objects | Should -Be 2
+        @($a.ScoreBreakdown | Where-Object { $_.Status -eq 'Info' -and $_.Gain -ne 0 }) | Should -BeNullOrEmpty -Because '7 Hinweis-Prüfungen, Abzug höchstens 5'
+        $a.ScoreBreakdown[0].Check | Should -Be 'Port-Status' -Because 'größter Gewinn zuerst'
+        $a.Summary | Should -Match 'Punkte: 100 - 20 \(1 Prüfung\(en\) kritisch\) - 9 \(3 Prüfung\(en\) mit Warnung\) - 5 \(7 Prüfung\(en\) mit Hinweis, höchstens 5\) = 66'
+        $a.Summary | Should -Match '\+20 -> 86 Punkte, Ampel Gelb: \[Kritisch\] Port-Status'
+        $a.Summary | Should -Match 'sobald höchstens 5 Hinweis-Prüfungen übrig sind'
+    }
+    It 'zeigt den Gewinn einzelner Hinweise unterhalb der Obergrenze' {
+        $a = & $script:Core {
+            $script:Checks = New-Object System.Collections.Generic.List[object]; $script:PerfNarrative = ''
+            foreach ($i in 1..3) { Add-SsyCheck 'Betrieb' "Hinweis $i" 'o' 'Info' 'x' }
+            Get-SsyAssessment
+        }
+        $a.Score | Should -Be 97
+        @($a.ScoreBreakdown | Where-Object Gain -eq 1).Count | Should -Be 3
+        $a.Summary | Should -Match '\+1 -> 98 Punkte, Ampel Grün: \[Info\] Hinweis 1'
+    }
 }
 
 Describe 'Vollständiger Lauf gegen nachgebildetes DataCore' {

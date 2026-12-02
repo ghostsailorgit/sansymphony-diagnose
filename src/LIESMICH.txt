@@ -26,7 +26,7 @@ Start
 Oberfläche
 ----------
 - Ampel + Punktzahl, Gesamteinschätzung (Verfügbarkeit / Leistung / Schutz / Betrieb),
-  wichtigste Maßnahmen
+  wichtigste Maßnahmen und Punkte-Aufschlüsselung (was bringt das Beheben welcher Prüfung)
 - Kacheln je Bereich (Klick filtert die Befunde)
 - Befunde: Filter nach Bereich und Status, Volltextsuche, Detailansicht mit Empfehlung
 - Bestand: Server, Pools, Disks, vDisks, Hosts mit allen Pfaden, Replikationen,

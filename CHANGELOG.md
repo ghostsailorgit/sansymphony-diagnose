@@ -2,6 +2,17 @@
 
 Alle nennenswerten Änderungen an diesem Projekt. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [SemVer](https://semver.org/lang/de/).
 
+## [Unreleased] – 1.2.0
+
+### Neu
+- **Englische Oberfläche und Berichte**: alle Prüfungstexte, Empfehlungen, Zusammenfassung, HTML-Bericht, Messwerte, Bestand, Konsolenausgabe, CSV und die Oberfläche gibt es auf Deutsch und Englisch. Standard ist die Windows-Sprache (deutsches Windows → Deutsch, sonst Englisch); umschaltbar mit `-Language de|en`, in der Konfigurationsdatei mit `"Sprache": "en"` (oder `"Language"`) und in der Oberfläche über die Sprachauswahl rechts in der Werkzeugleiste.
+- Konfigurationsdatei versteht auch englische Schlüssel (`Thresholds`, `Exceptions` mit `Check`, `Category`, `Object`, `Reason`, `Until`); Ausnahmen greifen mit deutschem oder englischem Prüfungs- bzw. Bereichsnamen.
+
+### Geändert
+- Interne Schlüssel bleiben deutsch (Status `Kritisch`/`Warnung`/`Info`/`OK`, Ampel `Rot`/`Gelb`/`Grün`, Bereichs- und Prüfungsnamen): JSON-Berichte, Vergleiche, Gruppenberichte und Ausnahmelisten funktionieren unabhängig von der Sprache, in der sie entstanden sind. Übersetzt wird nur die Anzeige.
+- CSV-Export und Konsolentabellen zeigen Status, Bereich und Prüfung in der eingestellten Sprache.
+- Englische Datumsangaben im ISO-Format (`yyyy-MM-dd`).
+
 ## [1.1.0] – 2026-12-02
 
 Schwerpunkt: keine stillen Lücken mehr – was nicht geprüft werden konnte, wird sichtbar statt als OK zu erscheinen.

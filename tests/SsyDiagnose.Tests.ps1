@@ -20,6 +20,8 @@ BeforeAll {
 
     function Invoke-SsyTool([string[]]$ToolArgs) {
         # Startet das Tool wie ein Anwender in eigener Windows PowerShell; liefert Ausgabe und Exit-Code
+        # Ohne -Language richtet sich das Tool nach der Windows-Sprache (CI: Englisch) - die Tests erwarten Deutsch, außer sie geben die Sprache vor
+        if ($ToolArgs -notcontains '-Language') { $ToolArgs = @($ToolArgs) + @('-Language', 'de') }
         $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script:ScriptPath @ToolArgs 2>&1 | Out-String
         [pscustomobject]@{ Output = $out; ExitCode = $LASTEXITCODE }
     }
@@ -499,6 +501,56 @@ Describe 'Gruppenbericht aus mehreren Server-Berichten' {
     }
     It 'nennt beide Server' { $script:M.Server | Should -Match 'ANDERER-SERVER' }
     It 'schreibt einen HTML-Gruppenbericht' { Get-Content $script:MH -Raw -Encoding UTF8 | Should -Match 'Gruppenbericht aus 2 Server-Berichten' }
+}
+
+Describe 'Englische Ausgabe' {
+    BeforeAll {
+        Initialize-SsyFakeDataCore
+        # Deutsche Reste: Umlaute oder typische deutsche Wörter in Texten, die der Anwender liest
+        $script:German = '[äöüÄÖÜß]|\b(nicht|und|oder|keine?|prüfen|Prüfung|Bereich|Fehler|mit|für|bei|von|Objekt|Empfehlung)\b'
+        $cfg = Join-Path $TestDrive 'en.config.json'
+        @{ Thresholds = @{ PoolFreeWarnPct = 50 }; Exceptions = @(@{ Check = 'Configuration backup'; Object = 'SDS-B'; Reason = 'external backup' }) } | ConvertTo-Json -Depth 4 | Set-Content -Path $cfg -Encoding UTF8
+        $script:EnRes = & $script:Core { param($p) $script:Lang = 'en'; try { Invoke-SsyDiagnosis -Seconds 1 -ToolVersion 'test' -ConfigPath $p } finally { $script:Lang = 'de' } } $cfg
+        $script:EnLabels = & $script:Core { param($r) $script:Lang = 'en'; try { @($r.Checks | ForEach-Object { Get-SsyLabel $_.Check; Get-SsyLabel $_.Category; Get-SsyLabel $_.Status }) + @($r.Assessment.Categories | ForEach-Object { Get-SsyLabel $_.Category }) | Sort-Object -Unique } finally { $script:Lang = 'de' } } $script:EnRes
+    }
+    It 'behält die internen Schlüssel (Status, Ampel, Bereiche)' {
+        $script:EnRes.Assessment.Grade | Should -Be 'Rot'
+        @($script:EnRes.Checks | Where-Object Status -eq 'Kritisch').Count | Should -BeGreaterThan 0
+    }
+    It 'hat für jede Prüfung, jeden Bereich und Status einen englischen Anzeigenamen' {
+        @($script:EnLabels | Where-Object { $_ -match $script:German }) | Should -BeNullOrEmpty
+    }
+    It 'liefert Ergebnis- und Empfehlungstexte ohne deutsche Reste' {
+        @($script:EnRes.Checks | Where-Object { "$($_.Result) $($_.Recommendation)" -match $script:German } | ForEach-Object { "$($_.Check): $($_.Result) / $($_.Recommendation)" }) | Should -BeNullOrEmpty
+    }
+    It 'liefert Zusammenfassung, Messwerte und Bestand ohne deutsche Reste' {
+        $script:EnRes.Assessment.Summary | Should -Match 'Overall rating: Red'
+        @(($script:EnRes.Assessment.Summary, $script:EnRes.MeasurementText, $script:EnRes.InventoryText) -split "`r?`n" | Where-Object { $_ -match $script:German }) | Should -BeNullOrEmpty
+    }
+    It 'versteht englische Konfigurationsschlüssel und Prüfungsnamen in Ausnahmen' {
+        $c = $script:EnRes.Checks | Where-Object { $_.Check -eq 'Konfigurationssicherung' -and $_.Object -eq 'SDS-B' }
+        $c.Status | Should -Be 'OK'
+        $c.Result | Should -Match 'accepted.*external backup'
+        ($script:EnRes.Checks | Where-Object { $_.Check -eq 'Freie Kapazität' -and $_.Object -eq 'Pool1 on SDS-A' }).Status | Should -Be 'Warnung'
+    }
+    It 'Demo-Bericht auf Englisch (Kommandozeile)' {
+        $json = Join-Path $TestDrive 'demo-en.json'; $html = Join-Path $TestDrive 'demo-en.html'
+        $r = Invoke-SsyTool @('-Demo', '-NoGui', '-Language', 'en', '-JsonPath', $json, '-ReportPath', $html)
+        $r.Output | Should -Match 'Overall rating'
+        $r.Output | Should -Not -Match 'Gesamtbewertung'
+        $h = Get-Content $html -Raw -Encoding UTF8
+        $h | Should -Match '<html lang="en">'
+        $h | Should -Match '<th title="Points gained[^"]*">Points</th>'
+        $h | Should -Match "<td>Warning</td><td>0 \(cap\)</td>"
+        # Attribute (data-st, data-cat, value) tragen absichtlich die internen deutschen Schlüssel
+        $visible = $h -replace "(data-st|data-cat|value)='[^']*'", ''
+        @($visible -split "`n" | Where-Object { $_ -match $script:German }) | Should -BeNullOrEmpty
+        (Get-Content $json -Raw -Encoding UTF8 | ConvertFrom-Json).Assessment.Grade | Should -Be 'Rot'
+    }
+    It 'baut die Oberfläche auf Englisch auf' {
+        $r = Invoke-SsyTool @('-BuildFormOnly', '-Language', 'en')
+        $r.Output | Should -Match "Window built: .*dialog 'Accept finding' with 10 elements" -Because $r.Output
+    }
 }
 
 Describe 'Kommandozeile' {

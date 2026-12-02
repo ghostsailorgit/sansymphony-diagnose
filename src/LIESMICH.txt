@@ -1,4 +1,4 @@
-﻿SANsymphony Diagnose 1.1.0
+﻿SANsymphony Diagnose 1.2.0
 ==========================
 
 Prüft einen DataCore-SANsymphony-Server und seine Servergruppe umfassend (rund 100
@@ -46,6 +46,7 @@ Ohne Oberfläche
                     -ConfigPath C:\Temp\kunde.json    (Schwellwerte und Ausnahmeliste; Standard:
                                                        SsyDiagnose.config.json neben dem Skript)
                     -MergeReports a.json,b.json       (Gruppenbericht aus den Berichten aller Server)
+                    -Language de|en                   (Sprache; Standard: Windows-Sprache)
 
 Konfiguration und Ausnahmen
 ---------------------------
@@ -97,6 +98,12 @@ Hinweis: Netzwerk-, Windows- und Sitzungsprüfungen gelten für den Server, auf 
 läuft. Für ein vollständiges Bild auf jedem Server der Gruppe ausführen.
 Voraussetzungen: Windows PowerShell 5.1, Administratorrechte, DataCore-PowerShell-Cmdlets.
 
+Neu in 1.2.0
+------------
+- Oberfläche und Berichte auf Deutsch und Englisch. Standard: Windows-Sprache; umschaltbar mit
+  -Language de|en, "Sprache" in der Konfigurationsdatei oder der Sprachauswahl in der Oberfläche.
+  JSON-Berichte und Ausnahmelisten bleiben sprachunabhängig.
+
 Neu in 1.1.0 (Details: CHANGELOG im Repository)
 -----------------------------------------------
 - Keine stillen Lücken: scheitert eine Abfrage oder fehlt eine Eigenschaft, erscheint ein Befund im
@@ -121,3 +128,12 @@ Demo ohne SANsymphony (Beispieldaten, keine Adminrechte nötig):
 
 Projektseite, Updates und Fehlerberichte: siehe README im GitHub-Repository.
 Community-Werkzeug, kein offizielles Produkt der DataCore Software Corporation.
+
+English
+-------
+Read-only health check for DataCore SANsymphony. Unzip on a SANsymphony server, double-click
+Start-SsyDiagnose.cmd and click "Start diagnosis". The UI and reports follow the Windows display
+language (German Windows -> German, otherwise English); override with -Language en|de, with
+"Language": "en" in SsyDiagnose.config.json, or with the language selector in the toolbar.
+Console mode: powershell -ExecutionPolicy Bypass -File SsyDiagnose.ps1 -NoGui -Language en
+Demo without SANsymphony: powershell -ExecutionPolicy Bypass -File SsyDiagnose.ps1 -Demo

@@ -1,5 +1,5 @@
 {
-  "_Hinweis": "Beispiel. Als SsyDiagnose.config.json neben SsyDiagnose.ps1 speichern (wird automatisch geladen) oder mit -ConfigPath angeben. Felder mit _ am Anfang werden ignoriert.",
+  "_Hinweis": "Beispiel. Als SsyDiagnose.config.json neben SsyDiagnose.ps1 speichern (wird automatisch geladen) oder mit -ConfigPath angeben. Felder mit _ am Anfang werden ignoriert. Optional: \"Sprache\": \"de\" oder \"en\" (ohne Angabe: Windows-Sprache). Englische Schlüssel (Thresholds, Exceptions, Check, Object, Reason, Until) werden ebenfalls verstanden.",
   "Schwellwerte": {
     "PoolFreeWarnPct": 25,
     "PoolFreeCritPct": 10,

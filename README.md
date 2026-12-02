@@ -101,6 +101,7 @@ Weitere Funktionen: Ampel mit Punktzahl, Kacheln je Bereich (Klick filtert), Ges
 | `-ImportRaw datei.zip` | gespeicherte Rohdaten offline auswerten (kein SANsymphony, keine Adminrechte nötig) |
 | `-ConfigPath datei.json` | Schwellwerte und Ausnahmeliste (Standard: `SsyDiagnose.config.json` neben dem Skript) |
 | `-MergeReports a.json,b.json` | Gruppenbericht aus den JSON-Berichten aller Server einer Gruppe |
+| `-Language de\|en` | Sprache von Oberfläche und Bericht (Standard: Windows-Sprache; auch `"Sprache"` in der Konfigurationsdatei) |
 
 ### Konfiguration und Ausnahmeliste
 
@@ -187,4 +188,4 @@ Community-Projekt, **kein offizielles Produkt der DataCore Software Corporation*
 
 ## English summary
 
-**SANsymphony Diagnose** is a read-only health check and bottleneck analyzer for DataCore SANsymphony, aimed at DataCore engineers (DCIE), partners and admins. Run it on a SANsymphony server: it checks ~100 items across 13 areas (availability, licensing, cache, pools, vDisks and mirrors, host paths, replication, alerts, operations, Windows, networking, mirror links, performance), measures latency on every layer and explains the likely root cause. Results can be saved as HTML/JSON/CSV and compared over time. No data leaves the server. The UI and reports are currently in German; contributions for an English UI are welcome. Try it without SANsymphony: `.\SsyDiagnose.ps1 -Demo`.
+**SANsymphony Diagnose** is a read-only health check and bottleneck analyzer for DataCore SANsymphony, aimed at DataCore engineers (DCIE), partners and admins. Run it on a SANsymphony server: it checks ~100 items across 13 areas (availability, licensing, cache, pools, vDisks and mirrors, host paths, replication, alerts, operations, Windows, networking, mirror links, performance), measures latency on every layer and explains the likely root cause. Results can be saved as HTML/JSON/CSV and compared over time. No data leaves the server. The UI and reports are available in English and German: the tool follows the Windows display language (German Windows → German, otherwise English); override with `-Language en`, `"Language": "en"` in the config file, or the language selector in the toolbar. JSON reports use language-independent keys, so reports and exception lists work across languages. Try it without SANsymphony: `.\SsyDiagnose.ps1 -Demo`.

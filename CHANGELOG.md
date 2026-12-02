@@ -50,6 +50,7 @@ Schwerpunkt: keine stillen Lücken mehr – was nicht geprüft werden konnte, wi
   - „Spiegelpfade zwischen Servern“ zählte auch die Frontend-Verbindungen, über die sich die Server im HCI-Betrieb gegenseitig als Host anmelden (8 statt 4). Gezählt werden nur Verbindungen, deren Ziel-Port die Rolle Mirror hat.
   - Port-Verbindungen werden in beiden Schreibrichtungen erkannt („Ziel to Initiator“ und „Initiator to Ziel“) – sonst galten Host-Pfade als nicht verbunden.
   - Ping-Laufzeiten unter 1 ms erscheinen als „< 1 ms“ statt „0 ms“.
+- Oberfläche: Der nach der Diagnose automatisch markierte Befund erschien im Windows-Auswahlblau und sah damit wie ein Hinweis aus. Die ausgewählte Zeile zeigt jetzt einen kräftigeren Ton ihrer Statusfarbe (rot, gelb, blau, grün).
 
 ## [1.0.0] – 2026-11-27
 

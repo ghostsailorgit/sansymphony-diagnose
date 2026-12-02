@@ -1813,6 +1813,9 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
     . ([scriptblock]::Create($CoreScript))   # für Bericht/Vergleich im Vordergrund
     $font = New-Object System.Drawing.Font('Segoe UI', 9); $mono = New-Object System.Drawing.Font('Consolas', 9)
     $colors = @{ Kritisch = [System.Drawing.Color]::FromArgb(248, 215, 218); Warnung = [System.Drawing.Color]::FromArgb(255, 243, 205); Info = [System.Drawing.Color]::FromArgb(231, 241, 255); OK = [System.Drawing.Color]::FromArgb(232, 245, 233) }
+    # Ausgewählte Zeile: kräftigerer Ton der eigenen Statusfarbe statt Windows-Blau - sonst sah der automatisch markierte
+    # schwerste Befund nach der Diagnose blau und damit wie ein Hinweis aus (Feldtest)
+    $selColors = @{ Kritisch = [System.Drawing.Color]::FromArgb(236, 160, 166); Warnung = [System.Drawing.Color]::FromArgb(250, 216, 120); Info = [System.Drawing.Color]::FromArgb(176, 203, 245); OK = [System.Drawing.Color]::FromArgb(176, 222, 186) }
     $strong = @{ Kritisch = [System.Drawing.Color]::FromArgb(192, 57, 43); Warnung = [System.Drawing.Color]::FromArgb(212, 160, 23); Info = [System.Drawing.Color]::FromArgb(59, 125, 216); OK = [System.Drawing.Color]::FromArgb(46, 139, 87) }
     $gradeColors = @{ 'Rot' = $strong.Kritisch; 'Gelb' = $strong.Warnung; 'Grün' = $strong.OK }
 
@@ -1912,7 +1915,7 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
             if ($st -in 'Kritisch', 'Warnung', 'Info', 'OK' -and $c.Status -ne $st) { continue }
             if ($q -and -not ("$($c.Check) $($c.Object) $($c.Result) $($c.Recommendation) $($c.Details)" -like "*$q*")) { continue }
             $i = $grid.Rows.Add($c.Status, $c.Points, $c.Category, $c.Check, $c.Object, $c.Result, $c.Recommendation)
-            $grid.Rows[$i].Tag = $c; $grid.Rows[$i].DefaultCellStyle.BackColor = $colors[$c.Status]; $script:Visible += $c
+            $grid.Rows[$i].Tag = $c; $grid.Rows[$i].DefaultCellStyle.BackColor = $colors[$c.Status]; $grid.Rows[$i].DefaultCellStyle.SelectionBackColor = $selColors[$c.Status]; $grid.Rows[$i].DefaultCellStyle.SelectionForeColor = [System.Drawing.Color]::Black; $script:Visible += $c
         }
         $lblCount.Text = "$($script:Visible.Count) von $(@($script:GuiResult.Checks).Count) Prüfergebnissen"
         if ($grid.Rows.Count) { $grid.ClearSelection(); $grid.Rows[0].Selected = $true; & $showDetail } else { $txtDetail.Text = 'Keine Befunde für diesen Filter.' }

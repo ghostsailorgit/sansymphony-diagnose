@@ -49,6 +49,7 @@ if (-not $script:Lang -and $ConfigPath -and (Test-Path $ConfigPath)) {
     try { $lc = Get-Content -Path $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json; $script:Lang = "$($lc.Sprache)$($lc.Language)".Trim().ToLower() } catch {}
 }
 if ($script:Lang -notin 'de', 'en') { $script:Lang = if ([Globalization.CultureInfo]::InstalledUICulture.TwoLetterISOLanguageName -eq 'de') { 'de' } else { 'en' } }
+function L([string]$de, [string]$en) { if ($script:Lang -eq 'en') { $en } else { $de } }
 
 # ============================================================================
 #  Kernlogik (läuft in der Oberfläche in einem Hintergrund-Runspace)
@@ -1311,7 +1312,7 @@ function Test-SsyNetwork {
             # 10 Pings (Verlust in 10-%-Schritten statt 20 %) und 20 TCP-Messungen (einzelne Ausreißer von Wiederholungen unterscheiden)
             $pingCount = 10
             $r = Invoke-SsyPing -Source $pr.Lokal -Target $pr.Gegenstelle -Count $pingCount
-            $rtt = $null; try { $rtt = Measure-SsyTcpRtt -Source $pr.Lokal -Target $pr.Gegenstelle -Count 20 } catch { Write-SsyLog "TCP-Laufzeitmessung $obj fehlgeschlagen: $($_.Exception.Message)" }
+            $rtt = $null; try { $rtt = Measure-SsyTcpRtt -Source $pr.Lokal -Target $pr.Gegenstelle -Count 20 } catch { Write-SsyLog (L "TCP-Laufzeitmessung $obj fehlgeschlagen: $($_.Exception.Message)" "TCP round trip measurement $obj failed: $($_.Exception.Message)") }
             $icmpBlocked = ($r.Replies -eq 0 -and $rtt)
             if ($icmpBlocked) { Add-SsyCheck 'Spiegelstrecke' 'Erreichbarkeit/Paketverlust' $obj 'Info' (L 'Ping wird nicht beantwortet, iSCSI-Port 3260 ist aber erreichbar - ICMP vermutlich gefiltert' 'Ping is not answered, but iSCSI port 3260 is reachable - ICMP probably filtered') (L 'Für Paketverlust- und MTU-Prüfung ICMP auf den Spiegelnetzen zulassen' 'Allow ICMP on the mirror networks for the packet loss and MTU checks') }
             elseif ($r.LossPct -gt 0) { Add-SsyCheck 'Spiegelstrecke' 'Erreichbarkeit/Paketverlust' $obj 'Warnung' (L "$($r.LossPct) % Verlust ($($r.Replies) von $pingCount Antworten), Ø $(Format-SsyPingMs $r.AvgMs), max $(Format-SsyPingMs $r.MaxMs)" "$($r.LossPct) % loss ($($r.Replies) of $pingCount replies), avg $(Format-SsyPingMs $r.AvgMs), max $(Format-SsyPingMs $r.MaxMs)") (L 'Netzpfad (NIC, vSwitch, Switch) prüfen' 'Check the network path (NIC, vSwitch, switch)') }
@@ -1914,6 +1915,10 @@ function Merge-SsyResults($Results, [string]$ToolVersion = '') {
     }
 }
 
+# CSV für Menschen: Status, Bereich und Prüfung in der eingestellten Sprache (JSON behält die internen Schlüssel)
+function ConvertTo-SsyCsvRows {
+    process { $_ | Select-Object @{ n = 'Status'; e = { Get-SsyLabel $_.Status } }, Points, @{ n = 'Category'; e = { Get-SsyLabel $_.Category } }, @{ n = 'Check'; e = { Get-SsyLabel $_.Check } }, Object, Result, Recommendation, Details }
+}
 function ConvertTo-SsyJson($Result) {
     # Windows PowerShell 5.1 schreibt Arrays sonst als {"value":[...],"Count":n}
     Remove-TypeData -TypeName System.Array -ErrorAction SilentlyContinue
@@ -1946,69 +1951,71 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
     # --- Werkzeugleiste
     $top = New-Object System.Windows.Forms.FlowLayoutPanel; $top.Dock = 'Top'; $top.Height = 44; $top.Padding = '8,8,8,0'; $top.WrapContents = $false
     $mk = { param($type, $text, $w) $c = New-Object $type; $c.Text = $text; if ($w) { $c.Width = $w }; $c.Margin = '0,0,8,0'; $c }
-    $btnRun = & $mk System.Windows.Forms.Button 'Diagnose starten' 130; $btnRun.Height = 28
-    $btnStop = & $mk System.Windows.Forms.Button 'Abbrechen' 85; $btnStop.Height = 28; $btnStop.Enabled = $false
-    $lblSec = & $mk System.Windows.Forms.Label 'Messdauer:' 70; $lblSec.TextAlign = 'MiddleRight'; $lblSec.Height = 28
+    $btnRun = & $mk System.Windows.Forms.Button (L 'Diagnose starten' 'Start diagnosis') 130; $btnRun.Height = 28
+    $btnStop = & $mk System.Windows.Forms.Button (L 'Abbrechen' 'Cancel') 85; $btnStop.Height = 28; $btnStop.Enabled = $false
+    $lblSec = & $mk System.Windows.Forms.Label (L 'Messdauer:' 'Duration:') 70; $lblSec.TextAlign = 'MiddleRight'; $lblSec.Height = 28
     $cmbSec = & $mk System.Windows.Forms.ComboBox '' 70; $cmbSec.DropDownStyle = 'DropDownList'; [void]$cmbSec.Items.AddRange(@('15 s', '30 s', '60 s', '120 s', '300 s')); $cmbSec.SelectedIndex = 2
-    $chkPerf = & $mk System.Windows.Forms.CheckBox 'Leistung messen' 120; $chkPerf.Checked = $true; $chkPerf.Height = 28
-    $chkDeep = & $mk System.Windows.Forms.CheckBox 'Tiefenanalyse (20 s)' 145; $chkDeep.Height = 28
-    $chkRaw = & $mk System.Windows.Forms.CheckBox 'Rohdaten speichern' 135; $chkRaw.Height = 28
-    $btnOff = & $mk System.Windows.Forms.Button 'Offline-Analyse …' 120; $btnOff.Height = 28
-    $btnSave = & $mk System.Windows.Forms.Button 'Bericht speichern …' 130; $btnSave.Height = 28; $btnSave.Enabled = $false
-    $btnCmp = & $mk System.Windows.Forms.Button 'Mit früherem vergleichen …' 170; $btnCmp.Height = 28; $btnCmp.Enabled = $false
-    $top.Controls.AddRange(@($btnRun, $btnStop, $lblSec, $cmbSec, $chkPerf, $chkDeep, $chkRaw, $btnSave, $btnCmp, $btnOff))
+    $chkPerf = & $mk System.Windows.Forms.CheckBox (L 'Leistung messen' 'Measure performance') 140; $chkPerf.Checked = $true; $chkPerf.Height = 28
+    $chkDeep = & $mk System.Windows.Forms.CheckBox (L 'Tiefenanalyse (20 s)' 'Deep analysis (20 s)') 145; $chkDeep.Height = 28
+    $chkRaw = & $mk System.Windows.Forms.CheckBox (L 'Rohdaten speichern' 'Save raw data') 125; $chkRaw.Height = 28
+    $btnOff = & $mk System.Windows.Forms.Button (L 'Offline-Analyse …' 'Offline analysis …') 125; $btnOff.Height = 28
+    $btnSave = & $mk System.Windows.Forms.Button (L 'Bericht speichern …' 'Save report …') 130; $btnSave.Height = 28; $btnSave.Enabled = $false
+    $btnCmp = & $mk System.Windows.Forms.Button (L 'Mit früherem vergleichen …' 'Compare with earlier …') 170; $btnCmp.Height = 28; $btnCmp.Enabled = $false
+    # Sprache: baut die Oberfläche neu auf (Ergebnis bleibt; dessen Texte wechseln erst beim nächsten Lauf, die Demo sofort)
+    $cmbLang = & $mk System.Windows.Forms.ComboBox '' 90; $cmbLang.DropDownStyle = 'DropDownList'; [void]$cmbLang.Items.AddRange(@('Deutsch', 'English')); $cmbLang.SelectedIndex = $(if ($script:Lang -eq 'en') { 1 } else { 0 })
+    $top.Controls.AddRange(@($btnRun, $btnStop, $lblSec, $cmbSec, $chkPerf, $chkDeep, $chkRaw, $btnSave, $btnCmp, $btnOff, $cmbLang))
     $script:LastRaw = $null; $script:PendingRaw = $null
     $tip = New-Object System.Windows.Forms.ToolTip
-    $tip.SetToolTip($chkDeep, 'Schneidet 20 s lang iSCSI-Verbindungsaufbauten mit (pktmon) und erkennt Initiatoren, die sich mit falscher Quell-IP anmelden. Läuft nur, wenn kein anderer Mitschnitt aktiv ist.')
-    $tip.SetToolTip($chkRaw, 'Zeichnet alle Antworten der DataCore-Cmdlets dieses Laufs auf. Nach dem Lauf unter »Bericht speichern« als ZIP sichern und später mit »Offline-Analyse …« erneut auswerten. Enthält die komplette Konfiguration - wie Kundendaten behandeln.')
-    $tip.SetToolTip($btnOff, 'Wertet gespeicherte Rohdaten aus - ohne SANsymphony, auch mit neuerer Tool-Version. Windows-, Netzwerk- und Spiegelstrecken-Prüfungen entfallen dabei.')
-    $tip.SetToolTip($btnCmp,'Lädt einen früher gespeicherten JSON-Bericht und zeigt, was neu, behoben oder schlechter ist.')
+    $tip.SetToolTip($chkDeep, (L 'Schneidet 20 s lang iSCSI-Verbindungsaufbauten mit (pktmon) und erkennt Initiatoren, die sich mit falscher Quell-IP anmelden. Läuft nur, wenn kein anderer Mitschnitt aktiv ist.' 'Captures iSCSI connection setups for 20 s (pktmon) and detects initiators logging in with a wrong source IP. Runs only if no other capture is active.'))
+    $tip.SetToolTip($chkRaw, (L 'Zeichnet alle Antworten der DataCore-Cmdlets dieses Laufs auf. Nach dem Lauf unter »Bericht speichern« als ZIP sichern und später mit »Offline-Analyse …« erneut auswerten. Enthält die komplette Konfiguration - wie Kundendaten behandeln.' 'Records all DataCore cmdlet responses of this run. After the run, save them as ZIP via »Save report« and analyze them again later with »Offline analysis …«. Contains the complete configuration - treat it like customer data.'))
+    $tip.SetToolTip($btnOff, (L 'Wertet gespeicherte Rohdaten aus - ohne SANsymphony, auch mit neuerer Tool-Version. Windows-, Netzwerk- und Spiegelstrecken-Prüfungen entfallen dabei.' 'Analyzes saved raw data - without SANsymphony, also with a newer tool version. Windows, network and mirror link checks are skipped.'))
+    $tip.SetToolTip($btnCmp,(L 'Lädt einen früher gespeicherten JSON-Bericht und zeigt, was neu, behoben oder schlechter ist.' 'Loads an earlier saved JSON report and shows what is new, fixed or worse.'))
 
     $statusBar = New-Object System.Windows.Forms.Panel; $statusBar.Dock = 'Top'; $statusBar.Height = 26; $statusBar.Padding = '8,2,8,2'
     $prog = New-Object System.Windows.Forms.ProgressBar; $prog.Dock = 'Left'; $prog.Width = 300
-    $lblStatus = New-Object System.Windows.Forms.Label; $lblStatus.Dock = 'Fill'; $lblStatus.TextAlign = 'MiddleLeft'; $lblStatus.Padding = '10,0,0,0'; $lblStatus.Text = 'Bereit. Das Tool prüft nur und ändert nichts.'
+    $lblStatus = New-Object System.Windows.Forms.Label; $lblStatus.Dock = 'Fill'; $lblStatus.TextAlign = 'MiddleLeft'; $lblStatus.Padding = '10,0,0,0'; $lblStatus.Text = (L 'Bereit. Das Tool prüft nur und ändert nichts.' 'Ready. The tool only checks and changes nothing.')
     $statusBar.Controls.Add($lblStatus); $statusBar.Controls.Add($prog)
 
     # --- Bewertung + Kategorien
     $assess = New-Object System.Windows.Forms.Panel; $assess.Dock = 'Top'; $assess.Height = 175; $assess.Padding = '8,4,8,4'
     $lblGrade = New-Object System.Windows.Forms.Label; $lblGrade.Dock = 'Left'; $lblGrade.Width = 170; $lblGrade.Font = New-Object System.Drawing.Font('Segoe UI', 16, [System.Drawing.FontStyle]::Bold)
-    $lblGrade.TextAlign = 'MiddleCenter'; $lblGrade.BackColor = [System.Drawing.Color]::Gainsboro; $lblGrade.Text = 'Noch keine Diagnose'
+    $lblGrade.TextAlign = 'MiddleCenter'; $lblGrade.BackColor = [System.Drawing.Color]::Gainsboro; $lblGrade.Text = (L 'Noch keine Diagnose' 'No diagnosis yet')
     $sp1 = New-Object System.Windows.Forms.Panel; $sp1.Dock = 'Left'; $sp1.Width = 8
     $txtSummary = New-Object System.Windows.Forms.TextBox; $txtSummary.Multiline = $true; $txtSummary.ReadOnly = $true; $txtSummary.ScrollBars = 'Vertical'; $txtSummary.Dock = 'Fill'
     $txtSummary.Font = New-Object System.Drawing.Font('Segoe UI', 9.5); $txtSummary.BackColor = [System.Drawing.Color]::White
-    $txtSummary.Text = "Diagnose starten prüft rund 100 Punkte in 13 Bereichen: Verfügbarkeit, Lizenz, Server & Cache, Pools & Disks, vDisks & Spiegel, Host-Pfade, Replikation & Schutz, Monitore & Alarme, Betrieb (Zeit, Sicherung, Alarmierung), Windows, Netzwerk, Spiegelstrecke und Leistung - und bewertet alles mit Ursachenkette."
+    $txtSummary.Text = (L "Diagnose starten prüft rund 100 Punkte in 13 Bereichen: Verfügbarkeit, Lizenz, Server & Cache, Pools & Disks, vDisks & Spiegel, Host-Pfade, Replikation & Schutz, Monitore & Alarme, Betrieb (Zeit, Sicherung, Alarmierung), Windows, Netzwerk, Spiegelstrecke und Leistung - und bewertet alles mit Ursachenkette." "Start diagnosis checks about 100 points in 13 categories: availability, license, server & cache, pools & disks, vDisks & mirrors, host paths, replication & protection, monitors & alerts, operations (time, backup, alerting), Windows, network, mirror link and performance - and assesses everything with a cause chain.")
     $assess.Controls.Add($txtSummary); $assess.Controls.Add($sp1); $assess.Controls.Add($lblGrade)
     $tiles = New-Object System.Windows.Forms.FlowLayoutPanel; $tiles.Dock = 'Top'; $tiles.Height = 104; $tiles.Padding = '8,2,8,2'; $tiles.AutoScroll = $true
 
     # --- Reiter
     $tabs = New-Object System.Windows.Forms.TabControl; $tabs.Dock = 'Fill'
-    $tpF = New-Object System.Windows.Forms.TabPage; $tpF.Text = 'Befunde'
-    $tpI = New-Object System.Windows.Forms.TabPage; $tpI.Text = 'Bestand'
-    $tpM = New-Object System.Windows.Forms.TabPage; $tpM.Text = 'Messwerte'
-    $tpC = New-Object System.Windows.Forms.TabPage; $tpC.Text = 'Vergleich'
-    $tpL = New-Object System.Windows.Forms.TabPage; $tpL.Text = 'Protokoll'
+    $tpF = New-Object System.Windows.Forms.TabPage; $tpF.Text = (L 'Befunde' 'Findings')
+    $tpI = New-Object System.Windows.Forms.TabPage; $tpI.Text = (L 'Bestand' 'Inventory')
+    $tpM = New-Object System.Windows.Forms.TabPage; $tpM.Text = (L 'Messwerte' 'Measurements')
+    $tpC = New-Object System.Windows.Forms.TabPage; $tpC.Text = (L 'Vergleich' 'Comparison')
+    $tpL = New-Object System.Windows.Forms.TabPage; $tpL.Text = (L 'Protokoll' 'Log')
     $filter = New-Object System.Windows.Forms.FlowLayoutPanel; $filter.Dock = 'Top'; $filter.Height = 32; $filter.Padding = '4,4,4,0'; $filter.WrapContents = $false
-    $cmbCat = New-Object System.Windows.Forms.ComboBox; $cmbCat.DropDownStyle = 'DropDownList'; $cmbCat.Width = 180; [void]$cmbCat.Items.Add('Alle Bereiche'); $cmbCat.SelectedIndex = 0
-    $cmbSt = New-Object System.Windows.Forms.ComboBox; $cmbSt.DropDownStyle = 'DropDownList'; $cmbSt.Width = 160; [void]$cmbSt.Items.AddRange(@('Alle Status', 'Nur Auffälligkeiten', 'Kritisch', 'Warnung', 'Info', 'OK')); $cmbSt.SelectedIndex = 1
-    $lblSearch = New-Object System.Windows.Forms.Label; $lblSearch.Text = 'Suche:'; $lblSearch.Width = 45; $lblSearch.TextAlign = 'MiddleRight'; $lblSearch.Height = 24
+    $cmbCat = New-Object System.Windows.Forms.ComboBox; $cmbCat.DropDownStyle = 'DropDownList'; $cmbCat.Width = 180; [void]$cmbCat.Items.Add((L 'Alle Bereiche' 'All categories')); $cmbCat.SelectedIndex = 0; $script:CatKeys = @()
+    $cmbSt = New-Object System.Windows.Forms.ComboBox; $cmbSt.DropDownStyle = 'DropDownList'; $cmbSt.Width = 160; [void]$cmbSt.Items.AddRange(@((L 'Alle Status' 'All statuses'), (L 'Nur Auffälligkeiten' 'Issues only'), (Get-SsyLabel 'Kritisch'), (Get-SsyLabel 'Warnung'), 'Info', 'OK')); $cmbSt.SelectedIndex = 1
+    $lblSearch = New-Object System.Windows.Forms.Label; $lblSearch.Text = (L 'Suche:' 'Search:'); $lblSearch.Width = 45; $lblSearch.TextAlign = 'MiddleRight'; $lblSearch.Height = 24
     $txtSearch = New-Object System.Windows.Forms.TextBox; $txtSearch.Width = 220
     $lblCount = New-Object System.Windows.Forms.Label; $lblCount.Width = 260; $lblCount.TextAlign = 'MiddleLeft'; $lblCount.Height = 24
-    $btnAcc = New-Object System.Windows.Forms.Button; $btnAcc.Text = 'Akzeptieren …'; $btnAcc.Width = 110; $btnAcc.Height = 24; $btnAcc.Enabled = $false
+    $btnAcc = New-Object System.Windows.Forms.Button; $btnAcc.Text = (L 'Akzeptieren …' 'Accept …'); $btnAcc.Width = 110; $btnAcc.Height = 24; $btnAcc.Enabled = $false
     $filter.Controls.AddRange(@($cmbCat, $cmbSt, $lblSearch, $txtSearch, $btnAcc, $lblCount))
     $split = New-Object System.Windows.Forms.SplitContainer; $split.Dock = 'Fill'; $split.Orientation = 'Horizontal'; $split.SplitterDistance = 330
     $grid = New-Object System.Windows.Forms.DataGridView
     $grid.Dock = 'Fill'; $grid.ReadOnly = $true; $grid.AllowUserToAddRows = $false; $grid.AllowUserToDeleteRows = $false; $grid.RowHeadersVisible = $false; $grid.MultiSelect = $false
     $grid.SelectionMode = 'FullRowSelect'; $grid.AutoSizeColumnsMode = 'Fill'; $grid.AutoSizeRowsMode = 'AllCells'; $grid.BackgroundColor = [System.Drawing.Color]::White
     $grid.DefaultCellStyle.WrapMode = 'True'; $grid.DefaultCellStyle.SelectionForeColor = [System.Drawing.Color]::Black; $grid.DefaultCellStyle.SelectionBackColor = [System.Drawing.Color]::LightSteelBlue
-    foreach ($c in @(@('Status', 7), @('Punkte', 6), @('Bereich', 11), @('Prüfung', 15), @('Objekt', 20), @('Ergebnis', 25), @('Empfehlung', 28))) { $col = New-Object System.Windows.Forms.DataGridViewTextBoxColumn; $col.HeaderText = $c[0]; $col.Name = $c[0]; $col.FillWeight = $c[1]; [void]$grid.Columns.Add($col) }
+    foreach ($c in @(@('Status', 7), @((L 'Punkte' 'Points'), 6), @((L 'Bereich' 'Category'), 11), @((L 'Prüfung' 'Check'), 15), @((L 'Objekt' 'Object'), 20), @((L 'Ergebnis' 'Result'), 25), @((L 'Empfehlung' 'Recommendation'), 28))) { $col = New-Object System.Windows.Forms.DataGridViewTextBoxColumn; $col.HeaderText = $c[0]; $col.Name = $c[0]; $col.FillWeight = $c[1]; [void]$grid.Columns.Add($col) }
     $txtDetail = New-Object System.Windows.Forms.TextBox; $txtDetail.Multiline = $true; $txtDetail.ReadOnly = $true; $txtDetail.ScrollBars = 'Vertical'; $txtDetail.Dock = 'Fill'; $txtDetail.Font = New-Object System.Drawing.Font('Segoe UI', 9.5); $txtDetail.BackColor = [System.Drawing.Color]::White
-    $txtDetail.Text = 'Befund auswählen, um Details und Empfehlung zu sehen.'
+    $txtDetail.Text = (L 'Befund auswählen, um Details und Empfehlung zu sehen.' 'Select a finding to see details and recommendation.')
     $split.Panel1.Controls.Add($grid); $split.Panel2.Controls.Add($txtDetail)
     $tpF.Controls.Add($split); $tpF.Controls.Add($filter)
     $newText = { $t = New-Object System.Windows.Forms.TextBox; $t.Multiline = $true; $t.ReadOnly = $true; $t.ScrollBars = 'Both'; $t.WordWrap = $false; $t.Dock = 'Fill'; $t.Font = $mono; $t.BackColor = [System.Drawing.Color]::White; $t }
     $txtInv = & $newText; $tpI.Controls.Add($txtInv)
     $txtMeas = & $newText; $tpM.Controls.Add($txtMeas)
-    $txtCmp = & $newText; $txtCmp.Text = 'Nach einer Diagnose: »Mit früherem vergleichen …« und einen gespeicherten JSON-Bericht wählen.'; $tpC.Controls.Add($txtCmp)
+    $txtCmp = & $newText; $txtCmp.Text = (L 'Nach einer Diagnose: »Mit früherem vergleichen …« und einen gespeicherten JSON-Bericht wählen.' 'After a diagnosis: choose »Compare with earlier …« and a saved JSON report.'); $tpC.Controls.Add($txtCmp)
     $txtLog = & $newText; $tpL.Controls.Add($txtLog)
     [void]$tabs.TabPages.AddRange(@($tpF, $tpI, $tpM, $tpC, $tpL))
 
@@ -2023,22 +2030,23 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
         if ($grid.SelectedRows.Count -eq 0) { return }
         $c = $grid.SelectedRows[0].Tag; if (-not $c) { return }
         $btnAcc.Enabled = ($c.Rank -ge 1 -and $c.Category -ne 'Tool')
-        $txtDetail.Text = "$(if ($c.Accepted) { "AKZEPTIERT (war $($c.Accepted))`r`n`r`n" })[$($c.Status)] $($c.Category) / $($c.Check)`r`nObjekt: $($c.Object)$(if ($c.Points) { "`r`nPunkte beim Beheben: $($c.Points)" })`r`n`r`nErgebnis:`r`n$($c.Result)`r`n`r`nEmpfehlung:`r`n$(if ($c.Recommendation) { $c.Recommendation } else { '-' })$(if ($c.Details) { "`r`n`r`nDetails:`r`n$($c.Details -replace "`r?`n", "`r`n")" })"
+        $txtDetail.Text = "$(if ($c.Accepted) { "$(L 'AKZEPTIERT' 'ACCEPTED') ($(L 'war' 'was') $(Get-SsyLabel $c.Accepted))`r`n`r`n" })[$(Get-SsyLabel $c.Status)] $(Get-SsyLabel $c.Category) / $(Get-SsyLabel $c.Check)`r`n$(L 'Objekt' 'Object'): $($c.Object)$(if ($c.Points) { "`r`n$(L 'Punkte beim Beheben' 'Points when fixed'): $($c.Points)" })`r`n`r`n$(L 'Ergebnis' 'Result'):`r`n$($c.Result)`r`n`r`n$(L 'Empfehlung' 'Recommendation'):`r`n$(if ($c.Recommendation) { $c.Recommendation } else { '-' })$(if ($c.Details) { "`r`n`r`nDetails:`r`n$($c.Details -replace "`r?`n", "`r`n")" })"
     }
     $fillGrid = {
         $grid.Rows.Clear(); $script:Visible = @()
         if (-not $script:GuiResult) { return }
-        $cat = "$($cmbCat.SelectedItem)"; $st = "$($cmbSt.SelectedItem)"; $q = $txtSearch.Text.Trim()
+        $ci = $cmbCat.SelectedIndex; $cat = if ($ci -ge 1) { $script:CatKeys[$ci - 1] } else { '' }
+        $st = @('', '', 'Kritisch', 'Warnung', 'Info', 'OK')[[math]::Max(0, $cmbSt.SelectedIndex)]; $q = $txtSearch.Text.Trim()
         foreach ($c in $script:GuiResult.Checks) {
-            if ($cat -ne 'Alle Bereiche' -and $c.Category -ne $cat) { continue }
-            if ($st -eq 'Nur Auffälligkeiten' -and $c.Rank -eq 0) { continue }
-            if ($st -in 'Kritisch', 'Warnung', 'Info', 'OK' -and $c.Status -ne $st) { continue }
-            if ($q -and -not ("$($c.Check) $($c.Object) $($c.Result) $($c.Recommendation) $($c.Details)" -like "*$q*")) { continue }
-            $i = $grid.Rows.Add($c.Status, $c.Points, $c.Category, $c.Check, $c.Object, $c.Result, $c.Recommendation)
+            if ($cat -and $c.Category -ne $cat) { continue }
+            if ($cmbSt.SelectedIndex -eq 1 -and $c.Rank -eq 0) { continue }
+            if ($st -and $c.Status -ne $st) { continue }
+            if ($q -and -not ("$($c.Check) $(Get-SsyLabel $c.Check) $($c.Object) $($c.Result) $($c.Recommendation) $($c.Details)" -like "*$q*")) { continue }
+            $i = $grid.Rows.Add((Get-SsyLabel $c.Status), $c.Points, (Get-SsyLabel $c.Category), (Get-SsyLabel $c.Check), $c.Object, $c.Result, $c.Recommendation)
             $grid.Rows[$i].Tag = $c; $grid.Rows[$i].DefaultCellStyle.BackColor = $colors[$c.Status]; $grid.Rows[$i].DefaultCellStyle.SelectionBackColor = $selColors[$c.Status]; $grid.Rows[$i].DefaultCellStyle.SelectionForeColor = [System.Drawing.Color]::Black; $script:Visible += $c
         }
-        $lblCount.Text = "$($script:Visible.Count) von $(@($script:GuiResult.Checks).Count) Prüfergebnissen"
-        if ($grid.Rows.Count) { $grid.ClearSelection(); $grid.Rows[0].Selected = $true; & $showDetail } else { $txtDetail.Text = 'Keine Befunde für diesen Filter.' }
+        $lblCount.Text = (L "$($script:Visible.Count) von $(@($script:GuiResult.Checks).Count) Prüfergebnissen" "$($script:Visible.Count) of $(@($script:GuiResult.Checks).Count) check results")
+        if ($grid.Rows.Count) { $grid.ClearSelection(); $grid.Rows[0].Selected = $true; & $showDetail } else { $txtDetail.Text = (L 'Keine Befunde für diesen Filter.' 'No findings for this filter.') }
     }
     $cmbCat.Add_SelectedIndexChanged($fillGrid); $cmbSt.Add_SelectedIndexChanged($fillGrid); $txtSearch.Add_TextChanged($fillGrid)
     $grid.Add_SelectionChanged({ & $showDetail })
@@ -2050,20 +2058,20 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
     $newAcceptDialog = {
         param($c, [string]$p)
         $mkc = { param($type, [string]$text, [int]$x, [int]$y, [int]$w, [int]$h) $o = New-Object $type; $o.Text = $text; $o.Location = New-Object System.Drawing.Point($x, $y); $o.Size = New-Object System.Drawing.Size($w, $h); $o }
-        $d = New-Object System.Windows.Forms.Form; $d.Text = 'Befund akzeptieren'; $d.ClientSize = New-Object System.Drawing.Size(560, 300); $d.StartPosition = 'CenterParent'
+        $d = New-Object System.Windows.Forms.Form; $d.Text = (L 'Befund akzeptieren' 'Accept finding'); $d.ClientSize = New-Object System.Drawing.Size(560, 300); $d.StartPosition = 'CenterParent'
         $d.FormBorderStyle = 'FixedDialog'; $d.MaximizeBox = $false; $d.MinimizeBox = $false; $d.ShowInTaskbar = $false; $d.Font = $font
-        $l1 = & $mkc System.Windows.Forms.Label ('[' + $c.Status + '] ' + $c.Category + ' / ' + $c.Check + "`r`n" + (Get-SsyShort "$($c.Object)" 80)) 12 10 536 40; $l1.UseMnemonic = $false
-        $l2 = & $mkc System.Windows.Forms.Label 'Grund (Pflicht, erscheint im Bericht):' 12 56 536 20
+        $l1 = & $mkc System.Windows.Forms.Label ('[' + (Get-SsyLabel $c.Status) + '] ' + (Get-SsyLabel $c.Category) + ' / ' + (Get-SsyLabel $c.Check) + "`r`n" + (Get-SsyShort "$($c.Object)" 80)) 12 10 536 40; $l1.UseMnemonic = $false
+        $l2 = & $mkc System.Windows.Forms.Label (L 'Grund (Pflicht, erscheint im Bericht):' 'Reason (required, appears in the report):') 12 56 536 20
         $tb = & $mkc System.Windows.Forms.TextBox '' 12 78 536 24
-        $rb1 = & $mkc System.Windows.Forms.RadioButton ('Nur dieses Objekt: ' + (Get-SsyShort "$($c.Object)" 60)) 12 112 536 22; $rb1.Checked = $true; $rb1.UseMnemonic = $false
-        $rb2 = & $mkc System.Windows.Forms.RadioButton ('Alle Objekte der Prüfung: ' + $c.Check) 12 136 536 22; $rb2.UseMnemonic = $false
-        $cb = & $mkc System.Windows.Forms.CheckBox 'Gültig bis' 12 172 100 22
+        $rb1 = & $mkc System.Windows.Forms.RadioButton ((L 'Nur dieses Objekt: ' 'Only this object: ') + (Get-SsyShort "$($c.Object)" 60)) 12 112 536 22; $rb1.Checked = $true; $rb1.UseMnemonic = $false
+        $rb2 = & $mkc System.Windows.Forms.RadioButton ((L 'Alle Objekte der Prüfung: ' 'All objects of the check: ') + (Get-SsyLabel $c.Check)) 12 136 536 22; $rb2.UseMnemonic = $false
+        $cb = & $mkc System.Windows.Forms.CheckBox (L 'Gültig bis' 'Valid until') 12 172 100 22
         $dtp = New-Object System.Windows.Forms.DateTimePicker; $dtp.Location = New-Object System.Drawing.Point(116, 170); $dtp.Width = 140; $dtp.Format = 'Short'; $dtp.Value = (Get-Date).AddDays(180); $dtp.Enabled = $false
         $cb.Tag = $dtp; $cb.Add_CheckedChanged({ param($s, $e) $s.Tag.Enabled = $s.Checked })
-        $l3 = & $mkc System.Windows.Forms.Label ("Wird gespeichert in:`r`n" + $p) 12 206 536 36; $l3.ForeColor = [System.Drawing.Color]::DimGray; $l3.UseMnemonic = $false
-        $ok = & $mkc System.Windows.Forms.Button 'Akzeptieren' 352 258 96 28; $ok.DialogResult = 'OK'
-        $cancel = & $mkc System.Windows.Forms.Button 'Abbrechen' 456 258 92 28; $cancel.DialogResult = 'Cancel'
-        $ok.Tag = $tb; $ok.Add_Click({ param($s, $e) if (-not $s.Tag.Text.Trim()) { [void][System.Windows.Forms.MessageBox]::Show('Bitte einen Grund angeben - er erscheint im Bericht.', 'Befund akzeptieren', 'OK', 'Information'); $s.FindForm().DialogResult = 'None' } })
+        $l3 = & $mkc System.Windows.Forms.Label ((L "Wird gespeichert in:`r`n" "Will be saved in:`r`n") + $p) 12 206 536 36; $l3.ForeColor = [System.Drawing.Color]::DimGray; $l3.UseMnemonic = $false
+        $ok = & $mkc System.Windows.Forms.Button (L 'Akzeptieren' 'Accept') 352 258 96 28; $ok.DialogResult = 'OK'
+        $cancel = & $mkc System.Windows.Forms.Button (L 'Abbrechen' 'Cancel') 456 258 92 28; $cancel.DialogResult = 'Cancel'
+        $ok.Tag = $tb; $ok.Add_Click({ param($s, $e) if (-not $s.Tag.Text.Trim()) { [void][System.Windows.Forms.MessageBox]::Show((L 'Bitte einen Grund angeben - er erscheint im Bericht.' 'Please enter a reason - it appears in the report.'), (L 'Befund akzeptieren' 'Accept finding'), 'OK', 'Information'); $s.FindForm().DialogResult = 'None' } })
         $d.Controls.AddRange(@($l1, $l2, $tb, $rb1, $rb2, $cb, $dtp, $l3, $ok, $cancel)); $d.AcceptButton = $ok; $d.CancelButton = $cancel
         @{ Form = $d; Reason = $tb; OnlyObject = $rb1; HasUntil = $cb; Until = $dtp }
     }
@@ -2078,15 +2086,15 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
             $script:ConfigPath = $p   # weitere Läufe in dieser Sitzung nutzen dieselbe Datei
             [void](Update-SsyResultExceptions $script:GuiResult $p)
             & $showResult
-            $lblStatus.Text = "Befund akzeptiert - gespeichert in $p"
-        } catch { [void][System.Windows.Forms.MessageBox]::Show("Ausnahme konnte nicht gespeichert werden:`r`n$($_.Exception.Message)", 'Befund akzeptieren', 'OK', 'Warning') }
+            $lblStatus.Text = (L "Befund akzeptiert - gespeichert in $p" "Finding accepted - saved in $p")
+        } catch { [void][System.Windows.Forms.MessageBox]::Show((L "Ausnahme konnte nicht gespeichert werden:`r`n$($_.Exception.Message)" "Exception could not be saved:`r`n$($_.Exception.Message)"), (L 'Befund akzeptieren' 'Accept finding'), 'OK', 'Warning') }
         finally { $dlg.Form.Dispose() }
     }
     $ctx = New-Object System.Windows.Forms.ContextMenuStrip
-    $miAccept = $ctx.Items.Add('Befund akzeptieren …'); $miCfg = $ctx.Items.Add('Konfigurationsdatei öffnen')
+    $miAccept = $ctx.Items.Add((L 'Befund akzeptieren …' 'Accept finding …')); $miCfg = $ctx.Items.Add((L 'Konfigurationsdatei öffnen' 'Open configuration file'))
     $ctx.Add_Opening({ $c = if ($grid.SelectedRows.Count) { $grid.SelectedRows[0].Tag }; $miAccept.Enabled = [bool]($c -and $c.Rank -ge 1 -and $c.Category -ne 'Tool') })
     $miAccept.Add_Click({ & $acceptFinding }); $btnAcc.Add_Click({ & $acceptFinding })
-    $miCfg.Add_Click({ $p = & $cfgPath; if (Test-Path $p) { Start-Process -FilePath notepad.exe -ArgumentList "`"$p`"" } else { [void][System.Windows.Forms.MessageBox]::Show("Es gibt noch keine Konfigurationsdatei.`r`nSie wird beim ersten akzeptierten Befund angelegt:`r`n$p", 'Konfiguration', 'OK', 'Information') } })
+    $miCfg.Add_Click({ $p = & $cfgPath; if (Test-Path $p) { Start-Process -FilePath notepad.exe -ArgumentList "`"$p`"" } else { [void][System.Windows.Forms.MessageBox]::Show((L "Es gibt noch keine Konfigurationsdatei.`r`nSie wird beim ersten akzeptierten Befund angelegt:`r`n$p" "There is no configuration file yet.`r`nIt is created with the first accepted finding:`r`n$p"), (L 'Konfiguration' 'Configuration'), 'OK', 'Information') } })
     $grid.ContextMenuStrip = $ctx
     $grid.Add_CellMouseDown({ param($s, $e) if ($e.Button -eq 'Right' -and $e.RowIndex -ge 0) { $grid.ClearSelection(); $grid.Rows[$e.RowIndex].Selected = $true } })
 
@@ -2096,20 +2104,20 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
             $b = New-Object System.Windows.Forms.Button; $b.Width = 140; $b.Height = 46; $b.FlatStyle = 'Flat'; $b.Margin = '0,0,5,4'; $b.UseMnemonic = $false
             $b.Font = New-Object System.Drawing.Font('Segoe UI', 8.5)
             $b.FlatAppearance.BorderColor = $strong[$t.Worst]; $b.FlatAppearance.BorderSize = 2; $b.BackColor = $colors[$t.Worst]
-            $b.Text = "$($t.Category)`r`n$($t.Critical) K · $($t.Warnings) W · $($t.Infos) I · $($t.Ok) OK"; $b.Tag = $t.Category
-            $b.Add_Click({ param($s, $e) $idx = $cmbCat.Items.IndexOf($s.Tag); if ($idx -ge 0) { $cmbCat.SelectedIndex = $idx }; $cmbSt.SelectedIndex = 0; $tabs.SelectedTab = $tpF })
+            $b.Text = "$(Get-SsyLabel $t.Category)`r`n$($t.Critical) $(L 'K' 'C') · $($t.Warnings) W · $($t.Infos) I · $($t.Ok) OK"; $b.Tag = $t.Category
+            $b.Add_Click({ param($s, $e) $idx = [array]::IndexOf($script:CatKeys, $s.Tag); if ($idx -ge 0) { $cmbCat.SelectedIndex = $idx + 1 }; $cmbSt.SelectedIndex = 0; $tabs.SelectedTab = $tpF })
             $tiles.Controls.Add($b)
         }
     }
     $showResult = {
         $a = $script:GuiResult.Assessment
-        $lblGrade.Text = "$($a.Grade)`r`n$($a.Score) / 100"; $lblGrade.BackColor = $gradeColors[$a.Grade]; $lblGrade.ForeColor = [System.Drawing.Color]::White
+        $lblGrade.Text = "$(Get-SsyLabel $a.Grade)`r`n$($a.Score) / 100"; $lblGrade.BackColor = $gradeColors[$a.Grade]; $lblGrade.ForeColor = [System.Drawing.Color]::White
         $txtSummary.Text = ($a.Summary -replace "`r?`n", "`r`n")
         $txtMeas.Text = ($script:GuiResult.MeasurementText -replace "`r?`n", "`r`n"); $txtInv.Text = ($script:GuiResult.InventoryText -replace "`r?`n", "`r`n")
-        $cmbCat.Items.Clear(); [void]$cmbCat.Items.Add('Alle Bereiche'); foreach ($t in $a.Categories) { [void]$cmbCat.Items.Add($t.Category) }; $cmbCat.SelectedIndex = 0
+        $cmbCat.Items.Clear(); [void]$cmbCat.Items.Add((L 'Alle Bereiche' 'All categories')); $script:CatKeys = @($a.Categories | ForEach-Object { "$($_.Category)" }); foreach ($k in $script:CatKeys) { [void]$cmbCat.Items.Add((Get-SsyLabel $k)) }; $cmbCat.SelectedIndex = 0
         & $buildTiles; & $fillGrid
         $btnSave.Enabled = $true; $btnCmp.Enabled = $true
-        $lblStatus.Text = "Fertig: $($a.Critical) kritisch, $($a.Warnings) Warnungen, $($a.Infos) Hinweise, $($a.Ok) OK$(if ($a.ToolGaps) { " - UNVOLLSTÄNDIG: $($a.ToolGaps) Prüfung(en) nicht möglich (Bereich Tool)" })"
+        $lblStatus.Text = (L "Fertig: $($a.Critical) kritisch, $($a.Warnings) Warnungen, $($a.Infos) Hinweise, $($a.Ok) OK$(if ($a.ToolGaps) { " - UNVOLLSTÄNDIG: $($a.ToolGaps) Prüfung(en) nicht möglich (Bereich Tool)" })" "Done: $($a.Critical) critical, $($a.Warnings) warnings, $($a.Infos) infos, $($a.Ok) OK$(if ($a.ToolGaps) { " - INCOMPLETE: $($a.ToolGaps) check(s) not possible (category Tool)" })")
     }
 
     $timer = New-Object System.Windows.Forms.Timer; $timer.Interval = 300
@@ -2121,16 +2129,16 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
             if ($s.Done -or $state -in 'Completed', 'Failed', 'Stopped') {
                 $timer.Stop()
                 try { if ($state -ne 'Stopped') { [void]$script:Job.PS.EndInvoke($script:Job.Handle) } } catch {}
-                foreach ($e in $script:Job.PS.Streams.Error) { $txtLog.AppendText("Fehler: $e`r`n") }
+                foreach ($e in $script:Job.PS.Streams.Error) { $txtLog.AppendText((L "Fehler: $e`r`n" "Error: $e`r`n")) }
                 try { $script:Job.PS.Dispose(); $script:Job.RS.Close() } catch {}
                 $btnRun.Enabled = $true; $btnStop.Enabled = $false; $cmbSec.Enabled = $true; $chkPerf.Enabled = $true; $chkDeep.Enabled = $true; $chkRaw.Enabled = $true; $btnOff.Enabled = $true
-                if ($script:PendingRaw -and (Test-Path $script:PendingRaw)) { $script:LastRaw = $script:PendingRaw } elseif ($s.RawError) { $txtLog.AppendText("Rohdaten nicht gespeichert: $($s.RawError)`r`n") }
+                if ($script:PendingRaw -and (Test-Path $script:PendingRaw)) { $script:LastRaw = $script:PendingRaw } elseif ($s.RawError) { $txtLog.AppendText((L "Rohdaten nicht gespeichert: $($s.RawError)`r`n" "Raw data not saved: $($s.RawError)`r`n")) }
                 $script:PendingRaw = $null
-                if ($state -eq 'Stopped') { $lblGrade.Text = 'Abgebrochen'; $lblGrade.BackColor = [System.Drawing.Color]::DimGray; $lblGrade.ForeColor = [System.Drawing.Color]::White; $lblStatus.Text = 'Abgebrochen.'; $txtSummary.Text = 'Diagnose wurde abgebrochen. Mit »Diagnose starten« neu beginnen.'; return }
+                if ($state -eq 'Stopped') { $lblGrade.Text = (L 'Abgebrochen' 'Cancelled'); $lblGrade.BackColor = [System.Drawing.Color]::DimGray; $lblGrade.ForeColor = [System.Drawing.Color]::White; $lblStatus.Text = (L 'Abgebrochen.' 'Cancelled.'); $txtSummary.Text = (L 'Diagnose wurde abgebrochen. Mit »Diagnose starten« neu beginnen.' 'Diagnosis was cancelled. Start again with »Start diagnosis«.'); return }
                 if ($s.Error -or -not $s.Result) {
-                    $lblGrade.Text = 'Fehler'; $lblGrade.BackColor = [System.Drawing.Color]::DimGray; $lblGrade.ForeColor = [System.Drawing.Color]::White
-                    $txtSummary.Text = "Die Diagnose konnte nicht abgeschlossen werden:`r`n$($s.Error)`r`n`r`n$(if ($script:Job.Offline) { 'Rohdaten-Datei prüfen (mit »Rohdaten speichern« bzw. -ExportRaw erzeugt?).' } else { 'Tool als Administrator auf einem SANsymphony-Server starten; Dienst DataCore Executive muss laufen.' })"
-                    $lblStatus.Text = 'Fehler - siehe Protokoll'; return
+                    $lblGrade.Text = (L 'Fehler' 'Error'); $lblGrade.BackColor = [System.Drawing.Color]::DimGray; $lblGrade.ForeColor = [System.Drawing.Color]::White
+                    $txtSummary.Text = "$(L 'Die Diagnose konnte nicht abgeschlossen werden:' 'The diagnosis could not be completed:')`r`n$($s.Error)`r`n`r`n$(if ($script:Job.Offline) { L 'Rohdaten-Datei prüfen (mit »Rohdaten speichern« bzw. -ExportRaw erzeugt?).' 'Check the raw data file (created with »Save raw data« or -ExportRaw?).' } else { L 'Tool als Administrator auf einem SANsymphony-Server starten; Dienst DataCore Executive muss laufen.' 'Start the tool as administrator on a SANsymphony server; the DataCore Executive service must be running.' })"
+                    $lblStatus.Text = (L 'Fehler - siehe Protokoll' 'Error - see log'); return
                 }
                 $script:GuiResult = $s.Result; & $showResult
             }
@@ -2141,13 +2149,13 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
         param([string]$ArgText, [bool]$Offline)
         $btnRun.Enabled = $false; $btnStop.Enabled = $true; $cmbSec.Enabled = $false; $chkPerf.Enabled = $false; $chkDeep.Enabled = $false; $chkRaw.Enabled = $false; $btnOff.Enabled = $false; $btnSave.Enabled = $false; $btnCmp.Enabled = $false
         $grid.Rows.Clear(); $txtLog.Clear(); $txtMeas.Clear(); $txtInv.Clear(); $tiles.Controls.Clear(); $script:LogIndex = 0; $script:GuiResult = $null
-        $txtDetail.Text = ''; $lblGrade.Text = 'Läuft …'; $lblGrade.BackColor = [System.Drawing.Color]::Gainsboro; $lblGrade.ForeColor = [System.Drawing.Color]::Black
-        $txtSummary.Text = $(if ($Offline) { 'Offline-Analyse läuft (aufgezeichnete Rohdaten).' } else { 'Diagnose läuft. Die Oberfläche bleibt währenddessen bedienbar.' })
-        $sync = [hashtable]::Synchronized(@{ Progress = 0; Status = 'Starte …'; Done = $false; Result = $null; Error = $null; RawError = $null; Log = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList)) })
+        $txtDetail.Text = ''; $lblGrade.Text = (L 'Läuft …' 'Running …'); $lblGrade.BackColor = [System.Drawing.Color]::Gainsboro; $lblGrade.ForeColor = [System.Drawing.Color]::Black
+        $txtSummary.Text = $(if ($Offline) { (L 'Offline-Analyse läuft (aufgezeichnete Rohdaten).' 'Offline analysis running (recorded raw data).') } else { (L 'Diagnose läuft. Die Oberfläche bleibt währenddessen bedienbar.' 'Diagnosis running. The window stays usable meanwhile.') })
+        $sync = [hashtable]::Synchronized(@{ Progress = 0; Status = (L 'Starte …' 'Starting …'); Done = $false; Result = $null; Error = $null; RawError = $null; Log = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList)) })
         $rs = [runspacefactory]::CreateRunspace(); $rs.ApartmentState = 'MTA'; $rs.Open(); $rs.SessionStateProxy.SetVariable('sync', $sync)
         $ps = [powershell]::Create(); $ps.Runspace = $rs
         $cfgArg = if ($ConfigPath) { " -ConfigPath $(& $quote $ConfigPath)" } else { '' }
-        [void]$ps.AddScript($CoreScript + "`nInvoke-SsyDiagnosis -ToolVersion '$ToolVersion' $ArgText$cfgArg | Out-Null")
+        [void]$ps.AddScript("`$script:Lang = '$($script:Lang)'`n" + $CoreScript + "`nInvoke-SsyDiagnosis -ToolVersion '$ToolVersion' $ArgText$cfgArg | Out-Null")
         $script:Job = @{ PS = $ps; RS = $rs; Sync = $sync; Handle = $ps.BeginInvoke(); Offline = $Offline }
         $timer.Start()
     }
@@ -2159,49 +2167,54 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
             & $startJob $a $false
         })
     $btnOff.Add_Click({
-            $dlg = New-Object System.Windows.Forms.OpenFileDialog; $dlg.Filter = 'Rohdaten (*.zip)|*.zip'; $dlg.Title = 'Aufgezeichnete Rohdaten für die Offline-Analyse wählen'
+            $dlg = New-Object System.Windows.Forms.OpenFileDialog; $dlg.Filter = (L 'Rohdaten (*.zip)|*.zip' 'Raw data (*.zip)|*.zip'); $dlg.Title = (L 'Aufgezeichnete Rohdaten für die Offline-Analyse wählen' 'Choose recorded raw data for the offline analysis')
             if ($dlg.ShowDialog() -eq 'OK') { $script:PendingRaw = $null; & $startJob "-ImportRaw $(& $quote $dlg.FileName)" $true }
         })
-    $btnStop.Add_Click({ if ($script:Job) { $btnStop.Enabled = $false; $lblStatus.Text = 'Breche ab …'; [void]$script:Job.PS.BeginStop($null, $null) } })
+    $btnStop.Add_Click({ if ($script:Job) { $btnStop.Enabled = $false; $lblStatus.Text = (L 'Breche ab …' 'Cancelling …'); [void]$script:Job.PS.BeginStop($null, $null) } })
 
     $btnSave.Add_Click({
             if (-not $script:GuiResult) { return }
             $dlg = New-Object System.Windows.Forms.SaveFileDialog
-            $dlg.Filter = 'HTML-Bericht (*.html)|*.html|JSON für späteren Vergleich (*.json)|*.json|CSV-Befunde (*.csv)|*.csv' + $(if ($script:LastRaw -and (Test-Path $script:LastRaw)) { '|Rohdaten für Offline-Analyse (*.zip)|*.zip' })
+            $dlg.Filter = (L 'HTML-Bericht (*.html)|*.html|JSON für späteren Vergleich (*.json)|*.json|CSV-Befunde (*.csv)|*.csv' 'HTML report (*.html)|*.html|JSON for later comparison (*.json)|*.json|CSV findings (*.csv)|*.csv') + $(if ($script:LastRaw -and (Test-Path $script:LastRaw)) { L '|Rohdaten für Offline-Analyse (*.zip)|*.zip' '|Raw data for offline analysis (*.zip)|*.zip' })
             $dlg.FileName = "SsyDiagnose_$($script:GuiResult.Server)_$(Get-Date -Format yyyyMMdd_HHmm)"
             if ($dlg.ShowDialog() -eq 'OK') {
                 $utf8 = New-Object Text.UTF8Encoding $true
                 switch ($dlg.FilterIndex) {
                     2 { [IO.File]::WriteAllText($dlg.FileName, (ConvertTo-SsyJson $script:GuiResult), $utf8) }
                     4 { Copy-Item -Path $script:LastRaw -Destination $dlg.FileName -Force }
-                    3 { $script:GuiResult.Checks | Select-Object Status, Points, Category, Check, Object, Result, Recommendation, Details | Export-Csv -Path $dlg.FileName -NoTypeInformation -Delimiter ';' -Encoding UTF8 }
+                    3 { $script:GuiResult.Checks | ConvertTo-SsyCsvRows | Export-Csv -Path $dlg.FileName -NoTypeInformation -Delimiter ';' -Encoding UTF8 }
                     default { [IO.File]::WriteAllText($dlg.FileName, (ConvertTo-SsyHtml $script:GuiResult), $utf8) }
                 }
-                $lblStatus.Text = "Gespeichert: $($dlg.FileName)"
+                $lblStatus.Text = (L "Gespeichert: $($dlg.FileName)" "Saved: $($dlg.FileName)")
             }
         })
     $btnCmp.Add_Click({
             if (-not $script:GuiResult) { return }
-            $dlg = New-Object System.Windows.Forms.OpenFileDialog; $dlg.Filter = 'JSON-Bericht (*.json)|*.json'
+            $dlg = New-Object System.Windows.Forms.OpenFileDialog; $dlg.Filter = (L 'JSON-Bericht (*.json)|*.json' 'JSON report (*.json)|*.json')
             if ($dlg.ShowDialog() -eq 'OK') {
                 try {
                     $old = Get-Content $dlg.FileName -Raw -Encoding UTF8 | ConvertFrom-Json
                     $script:GuiResult.Comparison = Compare-SsyResult $old $script:GuiResult
                     $txtCmp.Text = ($script:GuiResult.Comparison -replace "`r?`n", "`r`n"); $tabs.SelectedTab = $tpC
-                } catch { [void][System.Windows.Forms.MessageBox]::Show("Vergleich nicht möglich:`r`n$($_.Exception.Message)", 'Vergleich', 'OK', 'Warning') }
+                } catch { [void][System.Windows.Forms.MessageBox]::Show((L "Vergleich nicht möglich:`r`n$($_.Exception.Message)" "Comparison not possible:`r`n$($_.Exception.Message)"), (L 'Vergleich' 'Comparison'), 'OK', 'Warning') }
             }
         })
+    $cmbLang.Add_SelectedIndexChanged({ $nl = @('de', 'en')[$cmbLang.SelectedIndex]; if ($nl -ne $script:Lang -and -not ($script:Job -and $btnStop.Enabled)) { $script:Lang = $nl; $script:GuiRestart = @{ Result = $script:GuiResult }; $form.Close() } })
     $form.Add_FormClosing({ $timer.Stop(); if ($script:Job -and "$($script:Job.PS.InvocationStateInfo.State)" -eq 'Running') { try { $script:Job.PS.Stop() } catch {} } })
 
     if ($NoShow) {
         # Auch die erst beim Klick erzeugten Dialoge einmal unsichtbar aufbauen - mit Sonderzeichen im Namen (Feldtest: Absturz)
         $probe = [pscustomobject]@{ Status = 'Warnung'; Category = 'Betrieb'; Check = 'Alarmierung (E-Mail/Syslog) [x] *'; Object = 'Server Group'; Rank = 2 }
         $dlg = & $newAcceptDialog $probe 'C:\Temp\SsyDiagnose.config.json'; $n = $dlg.Form.Controls.Count; $dlg.Form.Dispose()
-        "Oberfläche aufgebaut: $($form.Controls.Count) Hauptbereiche, $($grid.Columns.Count) Spalten, $($tabs.TabPages.Count) Reiter, Filter und Detailbereich; Dialog 'Befund akzeptieren' mit $n Elementen"; $form.Dispose(); return
+        (L "Oberfläche aufgebaut: $($form.Controls.Count) Hauptbereiche, $($grid.Columns.Count) Spalten, $($tabs.TabPages.Count) Reiter, Filter und Detailbereich; Dialog 'Befund akzeptieren' mit $n Elementen" "Window built: $($form.Controls.Count) main areas, $($grid.Columns.Count) columns, $($tabs.TabPages.Count) tabs, filter and detail area; dialog 'Accept finding' with $n elements"); $form.Dispose(); return
     }
     if ($Result) {
         # Vorab geladenes Ergebnis (Demo): sofort anzeigen; »Diagnose starten« bleibt für echte Läufe verfügbar
-        $form.Add_Shown({ $script:GuiResult = $Result; & $showResult; $lblStatus.Text = 'Demo-Modus: frei erfundene Beispieldaten.' })
+        $form.Add_Shown({ $script:GuiResult = $Result; & $showResult; $lblStatus.Text = (L 'Demo-Modus: frei erfundene Beispieldaten.' 'Demo mode: made-up sample data.') })
+    } elseif ($script:GuiPreload) {
+        # Nach Sprachwechsel: vorhandenes Ergebnis wieder anzeigen
+        $pre = $script:GuiPreload; $script:GuiPreload = $null
+        $form.Add_Shown({ $script:GuiResult = $pre; & $showResult })
     }
     if ($CaptureDir) {
         # Vorschaubilder ohne sichtbares Fenster rendern
@@ -2212,10 +2225,10 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
             Start-Sleep -Milliseconds 300; [System.Windows.Forms.Application]::DoEvents()
             $bmp = New-Object System.Drawing.Bitmap($form.Width, $form.Height); $form.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle(0, 0, $form.Width, $form.Height)))
             $bmp.Save((Join-Path $CaptureDir $name), [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose(); "Bild: $name" }
-        $idx = 0; for ($k = 0; $k -lt $grid.Rows.Count; $k++) { if ("$($grid.Rows[$k].Cells[3].Value)" -eq 'Pfadtrennung Spiegel-Sessions') { $idx = $k } }
+        $idx = 0; for ($k = 0; $k -lt $grid.Rows.Count; $k++) { if ($grid.Rows[$k].Tag.Check -eq 'Pfadtrennung Spiegel-Sessions') { $idx = $k } }
         if ($grid.Rows.Count) { $grid.ClearSelection(); $grid.Rows[$idx].Selected = $true; $grid.FirstDisplayedScrollingRowIndex = 0; & $showDetail }
         & $snap '01-uebersicht-befunde.png'
-        $cmbCat.SelectedIndex = [math]::Max(0, $cmbCat.Items.IndexOf('Host-Pfade')); $cmbSt.SelectedIndex = 0
+        $cmbCat.SelectedIndex = [math]::Max(0, [array]::IndexOf($script:CatKeys, 'Host-Pfade') + 1); $cmbSt.SelectedIndex = 0
         if ($grid.Rows.Count -gt 1) { $grid.ClearSelection(); $grid.Rows[1].Selected = $true; & $showDetail }
         & $snap '02-filter-host-pfade.png'
         $cmbCat.SelectedIndex = 0; $cmbSt.SelectedIndex = 1
@@ -2224,6 +2237,19 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
         $form.Close(); $form.Dispose(); return
     }
     [void]$form.ShowDialog(); $form.Dispose()
+}
+
+# Sprachwechsel in der Oberfläche schließt das Fenster und baut es in der neuen Sprache neu auf. Die Demo wird neu erzeugt,
+# ein echtes Ergebnis bleibt erhalten (Bereichs-, Status- und Prüfungsnamen wechseln sofort, Ergebnistexte erst beim nächsten Lauf).
+function Show-SsyGuiLoop($Result = $null, [switch]$Demo) {
+    do {
+        $script:GuiRestart = $null
+        if ($Demo) { Show-SsyGui -Result $Result } else { $script:GuiPreload = $Result; Show-SsyGui }
+        if ($script:GuiRestart) {
+            . ([scriptblock]::Create($CoreScript))
+            $Result = if ($Demo) { New-SsyDemoResult -ToolVersion $ToolVersion } else { $script:GuiRestart.Result }
+        }
+    } while ($script:GuiRestart)
 }
 
 # ============================================================================
@@ -2237,10 +2263,11 @@ if ($Demo -or $CaptureDir) {
     . ([scriptblock]::Create($CoreScript))
     $demoResult = New-SsyDemoResult -ToolVersion $ToolVersion
     $utf8 = New-Object Text.UTF8Encoding $true
-    if ($ReportPath) { [IO.File]::WriteAllText($ReportPath, (ConvertTo-SsyHtml $demoResult), $utf8); "Demo-Bericht gespeichert: $ReportPath" }
-    if ($JsonPath) { [IO.File]::WriteAllText($JsonPath, (ConvertTo-SsyJson $demoResult), $utf8); "Demo-JSON gespeichert: $JsonPath" }
+    if ($ReportPath) { [IO.File]::WriteAllText($ReportPath, (ConvertTo-SsyHtml $demoResult), $utf8); (L "Demo-Bericht gespeichert: $ReportPath" "Demo report saved: $ReportPath") }
+    if ($JsonPath) { [IO.File]::WriteAllText($JsonPath, (ConvertTo-SsyJson $demoResult), $utf8); (L "Demo-JSON gespeichert: $JsonPath" "Demo JSON saved: $JsonPath") }
     if ($NoGui) { $demoResult.Assessment.Summary; return }
-    Show-SsyGui -Result $demoResult -CaptureDir $CaptureDir; return
+    if ($CaptureDir) { Show-SsyGui -Result $demoResult -CaptureDir $CaptureDir; return }
+    Show-SsyGuiLoop -Result $demoResult -Demo; return
 }
 
 if ($MergeReports) {
@@ -2249,11 +2276,11 @@ if ($MergeReports) {
     try {
         $list = @(foreach ($f in $MergeReports) { foreach ($p in ("$f" -split ',')) { if ($p.Trim()) { Get-Content -Path $p.Trim() -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json } } })
         $r = Merge-SsyResults $list $ToolVersion
-    } catch { Write-Host "FEHLER: Gruppenbericht nicht möglich: $($_.Exception.Message)" -ForegroundColor Red; exit 3 }
+    } catch { Write-Host (L "FEHLER: Gruppenbericht nicht möglich: $($_.Exception.Message)" "ERROR: group report not possible: $($_.Exception.Message)") -ForegroundColor Red; exit 3 }
     ''; $r.Assessment.Summary; ''
     $utf8 = New-Object Text.UTF8Encoding $true
-    if ($ReportPath) { [IO.File]::WriteAllText($ReportPath, (ConvertTo-SsyHtml $r), $utf8); "Gruppenbericht gespeichert: $ReportPath" }
-    if ($JsonPath) { [IO.File]::WriteAllText($JsonPath, (ConvertTo-SsyJson $r), $utf8); "JSON gespeichert: $JsonPath" }
+    if ($ReportPath) { [IO.File]::WriteAllText($ReportPath, (ConvertTo-SsyHtml $r), $utf8); (L "Gruppenbericht gespeichert: $ReportPath" "Group report saved: $ReportPath") }
+    if ($JsonPath) { [IO.File]::WriteAllText($JsonPath, (ConvertTo-SsyJson $r), $utf8); (L "JSON gespeichert: $JsonPath" "JSON saved: $JsonPath") }
     exit $(switch ($r.Assessment.Grade) { 'Grün' { 0 } 'Gelb' { 1 } default { 2 } })
 }
 
@@ -2261,26 +2288,26 @@ if ($ImportRaw) { $NoGui = $true }   # Offline-Analyse in der Konsole (in der Ob
 if ($NoGui) {
     # Exit-Codes: 0 = Grün, 1 = Gelb, 2 = Rot, 3 = Diagnose nicht möglich (keine Adminrechte, keine DataCore-Cmdlets, Fehler)
     # Offline-Analyse braucht weder SANsymphony noch Administratorrechte
-    if (-not $isAdmin -and -not $ImportRaw) { Write-Host 'FEHLER: Das Tool benötigt Administratorrechte (PowerShell als Administrator starten).' -ForegroundColor Red; exit 3 }
+    if (-not $isAdmin -and -not $ImportRaw) { Write-Host (L 'FEHLER: Das Tool benötigt Administratorrechte (PowerShell als Administrator starten).' 'ERROR: the tool needs administrator rights (start PowerShell as administrator).') -ForegroundColor Red; exit 3 }
     . ([scriptblock]::Create($CoreScript))
     $old = $null
-    if ($CompareWith) { try { $old = Get-Content $CompareWith -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json } catch { Write-Host "Vergleichsdatei nicht lesbar: $($_.Exception.Message)" -ForegroundColor Yellow } }
+    if ($CompareWith) { try { $old = Get-Content $CompareWith -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json } catch { Write-Host (L "Vergleichsdatei nicht lesbar: $($_.Exception.Message)" "Comparison file not readable: $($_.Exception.Message)") -ForegroundColor Yellow } }
     try { $r = Invoke-SsyDiagnosis -Seconds $Seconds -SkipPerformance:$SkipPerformance -DeepAnalysis:$DeepAnalysis -ToolVersion $ToolVersion -Compare $old -ExportRaw $ExportRaw -ImportRaw $ImportRaw -ConfigPath $ConfigPath; if ($ExportRaw -and (Test-Path $ExportRaw)) { (L "Rohdaten gespeichert: $ExportRaw" "Raw data saved: $ExportRaw") } }
-    catch { Write-Host "FEHLER: Diagnose nicht möglich: $($_.Exception.Message)" -ForegroundColor Red; exit 3 }
+    catch { Write-Host (L "FEHLER: Diagnose nicht möglich: $($_.Exception.Message)" "ERROR: diagnosis not possible: $($_.Exception.Message)") -ForegroundColor Red; exit 3 }
     ''; $r.Assessment.Summary; ''
-    ($r.Assessment.Categories | Format-Table Category, Worst, Critical, Warnings, Infos, Ok -AutoSize | Out-String).TrimEnd(); ''
-    $r.Checks | Where-Object Rank -gt 0 | Select-Object Status, Category, Check, Object, Result | Format-Table -AutoSize -Wrap | Out-String -Width 250
+    ($r.Assessment.Categories | Select-Object @{ n = 'Category'; e = { Get-SsyLabel $_.Category } }, @{ n = 'Worst'; e = { Get-SsyLabel $_.Worst } }, Critical, Warnings, Infos, Ok | Format-Table -AutoSize | Out-String).TrimEnd(); ''
+    $r.Checks | Where-Object Rank -gt 0 | Select-Object @{ n = 'Status'; e = { Get-SsyLabel $_.Status } }, @{ n = 'Category'; e = { Get-SsyLabel $_.Category } }, @{ n = 'Check'; e = { Get-SsyLabel $_.Check } }, Object, Result | Format-Table -AutoSize -Wrap | Out-String -Width 250
     if ($r.Comparison) { $r.Comparison }
     $utf8 = New-Object Text.UTF8Encoding $true
-    if ($ReportPath) { [IO.File]::WriteAllText($ReportPath, (ConvertTo-SsyHtml $r), $utf8); "Bericht gespeichert: $ReportPath" }
-    if ($JsonPath) { [IO.File]::WriteAllText($JsonPath, (ConvertTo-SsyJson $r), $utf8); "JSON gespeichert: $JsonPath" }
+    if ($ReportPath) { [IO.File]::WriteAllText($ReportPath, (ConvertTo-SsyHtml $r), $utf8); (L "Bericht gespeichert: $ReportPath" "Report saved: $ReportPath") }
+    if ($JsonPath) { [IO.File]::WriteAllText($JsonPath, (ConvertTo-SsyJson $r), $utf8); (L "JSON gespeichert: $JsonPath" "JSON saved: $JsonPath") }
     exit $(switch ($r.Assessment.Grade) { 'Grün' { 0 } 'Gelb' { 1 } default { 2 } })
 }
 
 if (-not $isAdmin) {
-    try { Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"") }
-    catch { Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show("Das Tool benötigt Administratorrechte.`r`n$($_.Exception.Message)", 'SANsymphony Diagnose', 'OK', 'Warning') }
+    try { Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"", '-Language', $script:Lang) }
+    catch { Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show((L "Das Tool benötigt Administratorrechte.`r`n$($_.Exception.Message)" "The tool needs administrator rights.`r`n$($_.Exception.Message)"), 'SANsymphony Diagnose', 'OK', 'Warning') }
     return
 }
-try { Show-SsyGui }
-catch { Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show("Unerwarteter Fehler:`r`n$($_.Exception.Message)", 'SANsymphony Diagnose', 'OK', 'Error') }
+try { Show-SsyGuiLoop }
+catch { Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show((L "Unerwarteter Fehler:`r`n$($_.Exception.Message)" "Unexpected error:`r`n$($_.Exception.Message)"), 'SANsymphony Diagnose', 'OK', 'Error') }

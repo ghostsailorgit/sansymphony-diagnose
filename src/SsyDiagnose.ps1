@@ -75,7 +75,7 @@ function Add-SsyCheck {
         [string]$Result, [string]$Recommendation = '', [string]$Details = '')
     $rank = @{ Kritisch = 3; Warnung = 2; Info = 1; OK = 0 }[$Status]
     $script:Checks.Add([pscustomobject]@{ Status = $Status; Rank = $rank; Category = $Category; Check = $Check; Object = $Object
-            Result = $Result; Recommendation = $Recommendation; Details = $Details; Key = "$Category|$Check|$Object"; Accepted = '' })
+            Result = $Result; Recommendation = $Recommendation; Details = $Details; Key = "$Category|$Check|$Object"; Accepted = ''; Points = '' })
 }
 
 #region Konfiguration und Ausnahmen
@@ -1519,6 +1519,13 @@ function Get-SsyAssessment {
     $crit = & $cnt 'Kritisch'; $warn = & $cnt 'Warnung'; $info = & $cnt 'Info'; $ok = & $cnt 'OK'
     $breakdown = Get-SsyScoreBreakdown $c
     $score = $breakdown.Score
+    # Punkte je Befund: was das Beheben/Akzeptieren seiner Prüfung brächte (Spalte "Punkte" in Oberfläche, HTML, CSV, JSON)
+    $byCheck = @{}; foreach ($it in $breakdown.Items) { $byCheck["$($it.Status)|$($it.Check)"] = $it }
+    foreach ($x in $all) {
+        $it = if ($x.Category -ne 'Tool') { $byCheck["$($x.Status)|$($x.Check)"] }
+        $txt = if (-not $it) { '' } elseif ($it.Gain -le 0) { '0 (Obergrenze)' } elseif ($it.Objects -gt 1) { "+$($it.Gain) (alle $($it.Objects) Objekte)" } else { "+$($it.Gain)" }
+        $x | Add-Member -NotePropertyName Points -NotePropertyValue $txt -Force
+    }
     $grade = Get-SsyGrade $c
     $cats = foreach ($cat in $script:Categories) {
         $g = @($all | Where-Object Category -eq $cat); if (-not $g.Count) { continue }
@@ -1594,7 +1601,7 @@ function ConvertTo-SsyHtml($Result) {
     $catOpts = ($a.Categories | ForEach-Object { "<option value='$(& $enc $_.Category)'>$(& $enc $_.Category)</option>" }) -join ''
     $stBoxes = ('Kritisch', 'Warnung', 'Info', 'OK' | ForEach-Object { "<label><input type='checkbox' value='$_'$(if ($_ -ne 'OK') { ' checked' }) onchange='f()'> $_</label>" }) -join ' '
     $filter = "<div id='flt'>$stBoxes <select id='fcat' onchange='f()'><option value=''>Alle Bereiche</option>$catOpts</select> <input type='search' id='fq' placeholder='Suche …' oninput='f()'> <span id='fn'></span></div>"
-    $rows = foreach ($c in $Result.Checks) { "<tr class='$($c.Status)$(if ($c.Accepted) { ' acc' })' data-st='$($c.Status)' data-cat='$(& $enc $c.Category)'><td>$(& $enc $c.Status)</td><td>$(& $enc $c.Category)</td><td>$(& $enc $c.Check)</td><td>$(& $enc $c.Object)</td><td>$(& $enc $c.Result)$(if ($c.Details) { "<details><summary>Details</summary><pre>$(& $enc $c.Details)</pre></details>" })</td><td>$(& $enc $c.Recommendation)</td></tr>" }
+    $rows = foreach ($c in $Result.Checks) { "<tr class='$($c.Status)$(if ($c.Accepted) { ' acc' })' data-st='$($c.Status)' data-cat='$(& $enc $c.Category)'><td>$(& $enc $c.Status)</td><td>$(& $enc $c.Points)</td><td>$(& $enc $c.Category)</td><td>$(& $enc $c.Check)</td><td>$(& $enc $c.Object)</td><td>$(& $enc $c.Result)$(if ($c.Details) { "<details><summary>Details</summary><pre>$(& $enc $c.Details)</pre></details>" })</td><td>$(& $enc $c.Recommendation)</td></tr>" }
     $cmp = if ($Result.Comparison) { "<h2>Vergleich mit früherem Bericht</h2><pre>$(& $enc $Result.Comparison)</pre>" } else { '' }
     @"
 <!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SANsymphony Diagnose $(& $enc $Result.Server)</title><style>$css</style></head><body>
@@ -1603,7 +1610,7 @@ function ConvertTo-SsyHtml($Result) {
 <div class="tiles">$($tiles -join '')</div>
 <pre>$(& $enc $a.Summary)</pre>
 $cmp
-<h2>Befunde</h2>$filter<table id="bef"><tr><th>Status</th><th>Bereich</th><th>Prüfung</th><th>Objekt</th><th>Ergebnis</th><th>Empfehlung</th></tr>
+<h2>Befunde</h2>$filter<table id="bef"><tr><th>Status</th><th title="Punkte, die das Beheben oder Akzeptieren dieser Prüfung (alle Objekte) bringt">Punkte</th><th>Bereich</th><th>Prüfung</th><th>Objekt</th><th>Ergebnis</th><th>Empfehlung</th></tr>
 $($rows -join "`n")
 </table>
 <script>$js</script>
@@ -1789,7 +1796,7 @@ function ConvertTo-SsyJson($Result) {
     # Windows PowerShell 5.1 schreibt Arrays sonst als {"value":[...],"Count":n}
     Remove-TypeData -TypeName System.Array -ErrorAction SilentlyContinue
     $Result | Select-Object Time, Server, Group, Seconds, ToolVersion,
-    @{ n = 'Checks'; e = { $_.Checks | Select-Object Status, Rank, Category, Check, Object, Result, Recommendation, Details, Accepted } },
+    @{ n = 'Checks'; e = { $_.Checks | Select-Object Status, Rank, Category, Check, Object, Result, Recommendation, Details, Accepted, Points } },
     @{ n = 'Measurements'; e = { $_.Measurements } }, @{ n = 'Assessment'; e = { $_.Assessment } }, MeasurementText, InventoryText, Comparison | ConvertTo-Json -Depth 6
 }
 #endregion
@@ -1868,7 +1875,7 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
     $grid.Dock = 'Fill'; $grid.ReadOnly = $true; $grid.AllowUserToAddRows = $false; $grid.AllowUserToDeleteRows = $false; $grid.RowHeadersVisible = $false; $grid.MultiSelect = $false
     $grid.SelectionMode = 'FullRowSelect'; $grid.AutoSizeColumnsMode = 'Fill'; $grid.AutoSizeRowsMode = 'AllCells'; $grid.BackgroundColor = [System.Drawing.Color]::White
     $grid.DefaultCellStyle.WrapMode = 'True'; $grid.DefaultCellStyle.SelectionForeColor = [System.Drawing.Color]::Black; $grid.DefaultCellStyle.SelectionBackColor = [System.Drawing.Color]::LightSteelBlue
-    foreach ($c in @(@('Status', 7), @('Bereich', 11), @('Prüfung', 15), @('Objekt', 20), @('Ergebnis', 25), @('Empfehlung', 28))) { $col = New-Object System.Windows.Forms.DataGridViewTextBoxColumn; $col.HeaderText = $c[0]; $col.Name = $c[0]; $col.FillWeight = $c[1]; [void]$grid.Columns.Add($col) }
+    foreach ($c in @(@('Status', 7), @('Punkte', 6), @('Bereich', 11), @('Prüfung', 15), @('Objekt', 20), @('Ergebnis', 25), @('Empfehlung', 28))) { $col = New-Object System.Windows.Forms.DataGridViewTextBoxColumn; $col.HeaderText = $c[0]; $col.Name = $c[0]; $col.FillWeight = $c[1]; [void]$grid.Columns.Add($col) }
     $txtDetail = New-Object System.Windows.Forms.TextBox; $txtDetail.Multiline = $true; $txtDetail.ReadOnly = $true; $txtDetail.ScrollBars = 'Vertical'; $txtDetail.Dock = 'Fill'; $txtDetail.Font = New-Object System.Drawing.Font('Segoe UI', 9.5); $txtDetail.BackColor = [System.Drawing.Color]::White
     $txtDetail.Text = 'Befund auswählen, um Details und Empfehlung zu sehen.'
     $split.Panel1.Controls.Add($grid); $split.Panel2.Controls.Add($txtDetail)
@@ -1891,7 +1898,7 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
         if ($grid.SelectedRows.Count -eq 0) { return }
         $c = $grid.SelectedRows[0].Tag; if (-not $c) { return }
         $btnAcc.Enabled = ($c.Rank -ge 1 -and $c.Category -ne 'Tool')
-        $txtDetail.Text = "$(if ($c.Accepted) { "AKZEPTIERT (war $($c.Accepted))`r`n`r`n" })[$($c.Status)] $($c.Category) / $($c.Check)`r`nObjekt: $($c.Object)`r`n`r`nErgebnis:`r`n$($c.Result)`r`n`r`nEmpfehlung:`r`n$(if ($c.Recommendation) { $c.Recommendation } else { '-' })$(if ($c.Details) { "`r`n`r`nDetails:`r`n$($c.Details -replace "`r?`n", "`r`n")" })"
+        $txtDetail.Text = "$(if ($c.Accepted) { "AKZEPTIERT (war $($c.Accepted))`r`n`r`n" })[$($c.Status)] $($c.Category) / $($c.Check)`r`nObjekt: $($c.Object)$(if ($c.Points) { "`r`nPunkte beim Beheben: $($c.Points)" })`r`n`r`nErgebnis:`r`n$($c.Result)`r`n`r`nEmpfehlung:`r`n$(if ($c.Recommendation) { $c.Recommendation } else { '-' })$(if ($c.Details) { "`r`n`r`nDetails:`r`n$($c.Details -replace "`r?`n", "`r`n")" })"
     }
     $fillGrid = {
         $grid.Rows.Clear(); $script:Visible = @()
@@ -1902,7 +1909,7 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
             if ($st -eq 'Nur Auffälligkeiten' -and $c.Rank -eq 0) { continue }
             if ($st -in 'Kritisch', 'Warnung', 'Info', 'OK' -and $c.Status -ne $st) { continue }
             if ($q -and -not ("$($c.Check) $($c.Object) $($c.Result) $($c.Recommendation) $($c.Details)" -like "*$q*")) { continue }
-            $i = $grid.Rows.Add($c.Status, $c.Category, $c.Check, $c.Object, $c.Result, $c.Recommendation)
+            $i = $grid.Rows.Add($c.Status, $c.Points, $c.Category, $c.Check, $c.Object, $c.Result, $c.Recommendation)
             $grid.Rows[$i].Tag = $c; $grid.Rows[$i].DefaultCellStyle.BackColor = $colors[$c.Status]; $script:Visible += $c
         }
         $lblCount.Text = "$($script:Visible.Count) von $(@($script:GuiResult.Checks).Count) Prüfergebnissen"
@@ -2042,7 +2049,7 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
                 switch ($dlg.FilterIndex) {
                     2 { [IO.File]::WriteAllText($dlg.FileName, (ConvertTo-SsyJson $script:GuiResult), $utf8) }
                     4 { Copy-Item -Path $script:LastRaw -Destination $dlg.FileName -Force }
-                    3 { $script:GuiResult.Checks | Select-Object Status, Category, Check, Object, Result, Recommendation, Details | Export-Csv -Path $dlg.FileName -NoTypeInformation -Delimiter ';' -Encoding UTF8 }
+                    3 { $script:GuiResult.Checks | Select-Object Status, Points, Category, Check, Object, Result, Recommendation, Details | Export-Csv -Path $dlg.FileName -NoTypeInformation -Delimiter ';' -Encoding UTF8 }
                     default { [IO.File]::WriteAllText($dlg.FileName, (ConvertTo-SsyHtml $script:GuiResult), $utf8) }
                 }
                 $lblStatus.Text = "Gespeichert: $($dlg.FileName)"
@@ -2080,7 +2087,7 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
             Start-Sleep -Milliseconds 300; [System.Windows.Forms.Application]::DoEvents()
             $bmp = New-Object System.Drawing.Bitmap($form.Width, $form.Height); $form.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle(0, 0, $form.Width, $form.Height)))
             $bmp.Save((Join-Path $CaptureDir $name), [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose(); "Bild: $name" }
-        $idx = 0; for ($k = 0; $k -lt $grid.Rows.Count; $k++) { if ("$($grid.Rows[$k].Cells[2].Value)" -eq 'Pfadtrennung Spiegel-Sessions') { $idx = $k } }
+        $idx = 0; for ($k = 0; $k -lt $grid.Rows.Count; $k++) { if ("$($grid.Rows[$k].Cells[3].Value)" -eq 'Pfadtrennung Spiegel-Sessions') { $idx = $k } }
         if ($grid.Rows.Count) { $grid.ClearSelection(); $grid.Rows[$idx].Selected = $true; $grid.FirstDisplayedScrollingRowIndex = 0; & $showDetail }
         & $snap '01-uebersicht-befunde.png'
         $cmbCat.SelectedIndex = [math]::Max(0, $cmbCat.Items.IndexOf('Host-Pfade')); $cmbSt.SelectedIndex = 0

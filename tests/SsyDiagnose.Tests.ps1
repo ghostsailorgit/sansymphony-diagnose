@@ -169,8 +169,15 @@ Describe 'Bewertung' {
             foreach ($i in 1..7) { Add-SsyCheck 'Betrieb' "Hinweis $i" 'o' 'Info' 'x' }
             Add-SsyCheck 'Betrieb' 'Hinweis 1' 'zweites Objekt' 'Info' 'x'
             Add-SsyCheck 'Betrieb' 'Akzeptiert' 'o' 'OK' 'x'
-            Get-SsyAssessment
+            $as = Get-SsyAssessment
+            $script:PtChecks = $script:Checks.ToArray()
+            $as
         }
+        $pts = & $script:Core { $script:PtChecks }
+        ($pts | Where-Object Check -eq 'Port-Status').Points | Should -Be '+20'
+        ($pts | Where-Object Check -eq 'Alarmierung').Points | Should -Be '+3'
+        @($pts | Where-Object Check -eq 'Hinweis 1' | ForEach-Object Points | Sort-Object -Unique) | Should -Be '0 (Obergrenze)'
+        ($pts | Where-Object Check -eq 'Akzeptiert').Points | Should -Be ''
         $a.Score | Should -Be 66
         $p = $a.ScoreBreakdown | Where-Object Check -eq 'Port-Status'
         $p.Gain | Should -Be 20; $p.ScoreAfter | Should -Be 86; $p.GradeAfter | Should -Be 'Gelb'
@@ -192,6 +199,14 @@ Describe 'Bewertung' {
         $a.Score | Should -Be 97
         @($a.ScoreBreakdown | Where-Object Gain -eq 1).Count | Should -Be 3
         $a.Summary | Should -Match '\+1 -> 98 Punkte, Ampel Grün: \[Info\] Hinweis 1'
+    }
+    It 'nennt bei mehreren Objekten einer Prüfung, dass alle behoben sein müssen' {
+        $pts = & $script:Core {
+            $script:Checks = New-Object System.Collections.Generic.List[object]; $script:PerfNarrative = ''
+            Add-SsyCheck 'Pools & Disks' 'Disks im Pool' 'Pool1' 'Info' 'x'; Add-SsyCheck 'Pools & Disks' 'Disks im Pool' 'Pool2' 'Info' 'x'
+            $null = Get-SsyAssessment; $script:Checks.ToArray()
+        }
+        @($pts | ForEach-Object Points | Sort-Object -Unique) | Should -Be '+1 (alle 2 Objekte)'
     }
 }
 
@@ -479,6 +494,9 @@ Describe 'Kommandozeile' {
         $h | Should -Match "id='flt'"
         $h | Should -Match 'data-st=.Warnung.'
         $h | Should -Match '<script>function f\(\)'
+        $h | Should -Match '<th title="Punkte, die das Beheben[^"]*">Punkte</th>'
+        $h | Should -Match "<td>Warnung</td><td>\+\d+"
+        (Get-Content $json -Raw -Encoding UTF8 | ConvertFrom-Json).Checks[0].PSObject.Properties.Name | Should -Contain 'Points'
     }
     It 'endet ohne SANsymphony mit Exit-Code 3' {
         $r = Invoke-SsyTool @('-NoGui', '-SkipPerformance')

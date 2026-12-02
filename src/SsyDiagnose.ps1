@@ -125,6 +125,20 @@ function Set-SsyExceptions {
     foreach ($e in @($script:Exceptions | Where-Object { $_.Expired -eq $true })) {   # eigenes Feld: "$true -eq 'text'" wäre in PowerShell wahr
         Add-SsyCheck 'Betrieb' 'Ausnahme abgelaufen' $e.Check 'Info' "Ausnahme für '$($e.Check)' ($($e.Object)) ist am $($e.Until.ToString('dd.MM.yyyy')) abgelaufen - der Befund wird wieder gewertet" 'Befund beheben oder Ausnahme bewusst verlängern'
     }
+    Update-SsyMonitorSummary
+}
+# "DataCore-Monitore: x gesund, n auffällig" um akzeptierte Monitor-Befunde ergänzen (Feldtest: akzeptierter Port zählte weiter als
+# auffällig). Monitor-Befunde sind alle Befunde im Bereich "Monitore & Alarme" außer den Sammel- und Alarmzeilen. Wiederholbar.
+function Update-SsyMonitorSummary {
+    $sum = $script:Checks | Where-Object { $_.Category -eq 'Monitore & Alarme' -and $_.Check -eq 'DataCore-Monitore' } | Select-Object -First 1
+    if (-not $sum) { return }
+    $acc = @($script:Checks | Where-Object { $_.Category -eq 'Monitore & Alarme' -and $_.Accepted -and $_.Check -ne 'DataCore-Monitore' -and $_.Check -notmatch '^Alarme letzte|^Unbestätigte Alarme' }).Count
+    $txt = "$($sum.Result)" -replace ' \((davon \d+ )?akzeptiert\)', ''
+    if ($acc -and $txt -match '(\d+) auffällig') {
+        $n = [int]$Matches[1]
+        $txt = $txt -replace '(\d+ auffällig)', $(if ($acc -ge $n) { '$1 (akzeptiert)' } else { "`$1 (davon $acc akzeptiert)" })
+    }
+    $sum.Result = $txt
 }
 # Schreibt eine Ausnahme in die Konfigurationsdatei (legt sie bei Bedarf an); übrige Inhalte bleiben erhalten.
 # Prüfungs- und Objektname werden maskiert, damit Zeichen wie [ ] * im Namen nicht als Platzhalter wirken.
@@ -1493,7 +1507,8 @@ function Format-SsyScoreBreakdown($B) {
     $sb = New-Object System.Text.StringBuilder
     $label = @{ Kritisch = 'kritisch'; Warnung = 'mit Warnung'; Info = 'mit Hinweis' }
     $parts = @(foreach ($t in $B.Totals | Where-Object Checks) { "$($t.Deduction) ($($t.Checks) Prüfung(en) $($label[$t.Status])$(if ($t.Nominal -gt $t.Max) { ", höchstens $($t.Max)" }))" })
-    [void]$sb.AppendLine("Punkte: 100$(if ($parts.Count) { ' - ' + ($parts -join ' - ') }) = $($B.Score)")
+    if (-not $parts.Count) { return 'Punkte: 100 (keine Abzüge)' }
+    [void]$sb.AppendLine("Punkte: 100 - $($parts -join ' - ') = $($B.Score)")
     [void]$sb.AppendLine('Abzug je Art von Befund (Prüfung), nicht je Objekt: kritisch 20 (höchstens 60), Warnung 3 (höchstens 45), Hinweis 1 (höchstens 5).')
     $show = @($B.Items | Where-Object { $_.Gain -gt 0 -or $_.Status -ne 'Info' })
     if ($show.Count) {

@@ -160,6 +160,8 @@ Describe 'Bewertung' {
         $a.Score | Should -Be 100
         $a.ToolGaps | Should -Be 1
         $a.Summary | Should -Match 'unvollständig'
+        $a.Summary | Should -Match 'Punkte: 100 \(keine Abzüge\)'
+        $a.Summary | Should -Not -Match '100 = 100'
     }
     It 'schlüsselt die Punkte auf und nennt, was das Beheben bringt (Beispiel HCI-Feldtest: 66 Punkte)' {
         $a = & $script:Core {
@@ -329,6 +331,7 @@ Describe 'Konfigurationsdatei und Ausnahmeliste' {
             Schwellwerte = @{ PoolFreeWarnPct = 50; GibtEsNicht = 1 }
             Ausnahmen    = @(
                 @{ Pruefung = 'Konfigurationssicherung'; Objekt = 'SDS-B'; Grund = 'Sicherung läuft extern' }
+                @{ Pruefung = 'Connection State'; Grund = 'Initiator wird nicht gebraucht' }
                 @{ Pruefung = 'Schreib-Cache-Modus'; Grund = 'abgelaufene Ausnahme'; Bis = '2020-01-01' }
                 @{ Pruefung = 'Ohne Grund' }
             )
@@ -347,6 +350,9 @@ Describe 'Konfigurationsdatei und Ausnahmeliste' {
     It 'lässt abgelaufene Ausnahmen nicht greifen und meldet sie' {
         (& $script:F 'Server & Cache' 'Schreib-Cache-Modus' 'SDS-B').Status | Should -Be 'Kritisch'
         @(& $script:F 'Betrieb' 'Ausnahme abgelaufen' $null).Count | Should -Be 1
+    }
+    It 'zählt akzeptierte Monitor-Befunde in der Monitor-Übersicht als akzeptiert' {
+        (& $script:F 'Monitore & Alarme' 'DataCore-Monitore' $null).Result | Should -Match '1 auffällig \(akzeptiert\)'
     }
     It 'meldet unvollständige Ausnahmen' { (& $script:F 'Tool' 'Ausnahmeliste' $null).Result | Should -Match '1 Ausnahme' }
     It 'nennt akzeptierte Befunde in der Zusammenfassung' { $script:CfgRes.Assessment.Summary | Should -Match 'akzeptiert' }

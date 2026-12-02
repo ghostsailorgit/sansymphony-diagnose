@@ -1,9 +1,9 @@
 ﻿{
-    "Time":  "27.11.2026 02:07",
+    "Time":  "02.12.2026 14:06",
     "Server":  "SDS-A",
     "Group":  "DEMO-GROUP",
     "Seconds":  60,
-    "ToolVersion":  "1.0.0 (Demo)",
+    "ToolVersion":  "1.1.0 (Demo)",
     "Checks":  [
                    {
                        "Status":  "Kritisch",
@@ -13,7 +13,9 @@
                        "Object":  "Disk 7 on SDS-B",
                        "Result":  "SMART: PredictFailure",
                        "Recommendation":  "Disk vorsorglich ersetzen",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  "+20"
                    },
                    {
                        "Status":  "Warnung",
@@ -23,7 +25,9 @@
                        "Object":  "DEMO-GROUP",
                        "Result":  "Weder E-Mail- noch Syslog-Benachrichtigung eingerichtet",
                        "Recommendation":  "SMTP oder Syslog einrichten, damit Ausfälle und Warnungen jemand erfährt",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  "0 (Obergrenze)"
                    },
                    {
                        "Status":  "Warnung",
@@ -33,7 +37,9 @@
                        "Object":  "SDS-A",
                        "Result":  "Letzte Sicherung: BACKUP_SDS-A.zip vor 38 Tag(en)",
                        "Recommendation":  "Konfiguration nach jeder Änderung und regelmäßig sichern",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  "0 (Obergrenze)"
                    },
                    {
                        "Status":  "Warnung",
@@ -43,7 +49,9 @@
                        "Object":  "esx02.demo.local / VD-SQL01",
                        "Result":  "2 von 4 Pfaden aktiv; ohne Verbindung: SDS-B-FE1 on SDS-B, SDS-B-FE2 on SDS-B",
                        "Recommendation":  "Fehlende iSCSI-Sessions herstellen (Netz, Subnetze, VMkernel-Ports/Initiator-IPs, Discovery, Rescan)",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  "0 (Obergrenze)"
                    },
                    {
                        "Status":  "Warnung",
@@ -53,7 +61,9 @@
                        "Object":  "esx02.demo.local",
                        "Result":  "Alle Sessions kommen von einer einzigen IP (10.20.1.12)",
                        "Recommendation":  "Zweiten iSCSI-Netzwerkport (z. B. VMkernel) im zweiten Netz anlegen",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  "0 (Obergrenze)"
                    },
                    {
                        "Status":  "Warnung",
@@ -63,7 +73,9 @@
                        "Object":  "SDS-A",
                        "Result":  "14.8 ms bei 412 IOPS / 51.5 MB/s",
                        "Recommendation":  "Wahrscheinliche Ursache: Spiegelziel SDS-B braucht 9.6 ms pro Spiegel-Schreibvorgang",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  "0 (Obergrenze)"
                    },
                    {
                        "Status":  "Warnung",
@@ -73,7 +85,9 @@
                        "Object":  "SDS-B",
                        "Result":  "9.6 ms bei 288 Spiegel-IOPS (jeder Host-Schreibvorgang wartet darauf)",
                        "Recommendation":  "Cache (99 % Treffer) und Pool (1.2 ms) auf SDS-B sind unauffällig - die Zeit geht auf der Spiegelstrecke verloren",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  "0 (Obergrenze)"
                    },
                    {
                        "Status":  "Warnung",
@@ -83,7 +97,9 @@
                        "Object":  "DEMO-GROUP",
                        "Result":  "Nächster Ablauf: in 21 Tagen",
                        "Recommendation":  "Lizenz rechtzeitig verlängern - abgelaufene Lizenz stoppt Server",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  "0 (Obergrenze)"
                    },
                    {
                        "Status":  "Warnung",
@@ -93,7 +109,9 @@
                        "Object":  "DEMO-GROUP",
                        "Result":  "12 Fehler, 31 Warnungen",
                        "Recommendation":  "Häufigste Fehler prüfen (Details)",
-                       "Details":  "7× The I/O latency of Virtual Disk VD-SQL# from DEMO-GROUP is \u003e= #ms\r\n3× Connection to server {#} has been lost.\r\n2× Mirror path to SDS-B is down"
+                       "Details":  "7× The I/O latency of Virtual Disk VD-SQL# from DEMO-GROUP is \u003e= #ms\r\n3× Connection to server {#} has been lost.\r\n2× Mirror path to SDS-B is down",
+                       "Accepted":  "",
+                       "Points":  "0 (Obergrenze)"
                    },
                    {
                        "Status":  "Warnung",
@@ -103,7 +121,9 @@
                        "Object":  "I/O latency of Virtual Disk VD-SQL01",
                        "Result":  "The I/O latency is \u003e= 120ms",
                        "Recommendation":  "Siehe DataCore-Konsole, Bereich Monitore",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  "0 (Obergrenze)"
                    },
                    {
                        "Status":  "Warnung",
@@ -113,7 +133,9 @@
                        "Object":  "FE1 (SDS-A-FE1, 10.20.1.11/24)",
                        "Result":  "Windows darf die Karte zum Energiesparen abschalten",
                        "Recommendation":  "In den Karteneigenschaften die Energiesparoption deaktivieren",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  "0 (Obergrenze)"
                    },
                    {
                        "Status":  "Warnung",
@@ -123,7 +145,9 @@
                        "Object":  "SDS-A",
                        "Result":  "Mehrere Karten liegen im selben IP-Netz: MR1 10.30.0.0/16 \u003c-\u003e MR2 10.30.0.0/16",
                        "Recommendation":  "Jedem Pfad ein eigenes Subnetz geben (z. B. /24 je Netz) - auf allen Servern UND auf den Hosts",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  "0 (Obergrenze)"
                    },
                    {
                        "Status":  "Warnung",
@@ -133,7 +157,9 @@
                        "Object":  "MR1 (SDS-A-MR1, 10.30.1.11/16)",
                        "Result":  "Emulierte/ältere NIC: Intel(R) 82574L Gigabit Network Connection",
                        "Recommendation":  "Im Hypervisor auf VMXNET3 (paravirtualisiert) umstellen",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  "0 (Obergrenze)"
                    },
                    {
                        "Status":  "Warnung",
@@ -143,7 +169,9 @@
                        "Object":  "Pool1 on SDS-A",
                        "Result":  "14 % frei (2.1 TB von 15.0 TB)",
                        "Recommendation":  "Kapazitätserweiterung planen",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  "0 (Obergrenze)"
                    },
                    {
                        "Status":  "Warnung",
@@ -153,7 +181,9 @@
                        "Object":  "VD-FILE01",
                        "Result":  "Zeitversatz 42.5 min",
                        "Recommendation":  "Bandbreite zur DR-Seite und Puffer prüfen - bei Ausfall gingen diese Daten verloren",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  "0 (Obergrenze)"
                    },
                    {
                        "Status":  "Warnung",
@@ -163,7 +193,9 @@
                        "Object":  "SDS-B",
                        "Result":  "1.4 GB von 64 GB frei (2.2 %)",
                        "Recommendation":  "RAM erweitern oder Speicherverbraucher begrenzen",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  "0 (Obergrenze)"
                    },
                    {
                        "Status":  "Warnung",
@@ -173,7 +205,9 @@
                        "Object":  "10.20.1.12 -\u003e 10.20.2.11 (FE2)",
                        "Result":  "Initiator 10.20.1.12 versucht sich anzumelden, liegt aber nicht im Subnetz der Zielkarte",
                        "Recommendation":  "Auf der Initiator-Seite einen Netzwerkport im passenden Subnetz verwenden (z. B. ESXi: VMkernel-Port mit /24 im Zielnetz)",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  "0 (Obergrenze)"
                    },
                    {
                        "Status":  "Warnung",
@@ -183,7 +217,9 @@
                        "Object":  "SDS-A",
                        "Result":  "Alle ausgehenden Spiegel-Sessions (10.30.1.12, 10.30.2.12) nutzen dieselbe Quell-IP 10.30.1.11 - die zweite Spiegelkarte sendet nicht",
                        "Recommendation":  "Spiegelnetze in getrennte Subnetze legen, damit jeder Spiegelpfad seine eigene Karte nutzt",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  "0 (Obergrenze)"
                    },
                    {
                        "Status":  "Warnung",
@@ -193,7 +229,9 @@
                        "Object":  "VD-FILE01 on SDS-B",
                        "Result":  "Resync läuft: 312.4 GB offen (63 %)",
                        "Recommendation":  "Während des Resync ist die Redundanz eingeschränkt",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  "0 (Obergrenze)"
                    },
                    {
                        "Status":  "Warnung",
@@ -203,7 +241,9 @@
                        "Object":  "esx02.demo.local / VD-SQL01",
                        "Result":  "Aktive Pfade nur zu: SDS-A",
                        "Recommendation":  "Fällt dieser Server aus, verliert der Host die vDisk - Pfade zum zweiten Server herstellen",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  "0 (Obergrenze)"
                    },
                    {
                        "Status":  "Warnung",
@@ -213,7 +253,9 @@
                        "Object":  "SDS-A",
                        "Result":  "Defender-Echtzeitschutz aktiv, keine Ausnahme für DataCore-Ordner",
                        "Recommendation":  "Ausnahmen gemäß DataCore-Empfehlung setzen",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  "0 (Obergrenze)"
                    },
                    {
                        "Status":  "Info",
@@ -223,7 +265,9 @@
                        "Object":  "DEMO-GROUP",
                        "Result":  "Kein Witness konfiguriert",
                        "Recommendation":  "Bei zwei Servern einen Witness einrichten, damit bei Verbindungsverlust automatisch die richtige Seite aktiv bleibt",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  "+1"
                    },
                    {
                        "Status":  "OK",
@@ -233,7 +277,9 @@
                        "Object":  "SDS-B",
                        "Result":  "Abweichung zu diesem Server: 0.4 s",
                        "Recommendation":  "",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  ""
                    },
                    {
                        "Status":  "OK",
@@ -243,7 +289,9 @@
                        "Object":  "esx01.demo.local / VD-SQL01",
                        "Result":  "4 von 4 Pfaden aktiv",
                        "Recommendation":  "",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  ""
                    },
                    {
                        "Status":  "OK",
@@ -253,7 +301,9 @@
                        "Object":  "SDS-A",
                        "Result":  "1.1 ms",
                        "Recommendation":  "",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  ""
                    },
                    {
                        "Status":  "OK",
@@ -263,7 +313,9 @@
                        "Object":  "DEMO-GROUP",
                        "Result":  "Alle Server auf 10.0 PSP 22 (Build 15.0.2200.53414)",
                        "Recommendation":  "",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  ""
                    },
                    {
                        "Status":  "OK",
@@ -273,7 +325,9 @@
                        "Object":  "DEMO-GROUP",
                        "Result":  "Lizenztyp: Standard",
                        "Recommendation":  "",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  ""
                    },
                    {
                        "Status":  "OK",
@@ -283,7 +337,9 @@
                        "Object":  "SDS-B",
                        "Result":  "sds-b.demo.local (10.10.0.12) erreichbar",
                        "Recommendation":  "",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  ""
                    },
                    {
                        "Status":  "OK",
@@ -293,7 +349,9 @@
                        "Object":  "Pool1 on SDS-B",
                        "Result":  "41 % frei (6.2 TB von 15.0 TB)",
                        "Recommendation":  "",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  ""
                    },
                    {
                        "Status":  "OK",
@@ -303,7 +361,9 @@
                        "Object":  "VD-SQL01",
                        "Result":  "Status: Replicating; Übertragung: Enabled; Fehler: keine",
                        "Recommendation":  "",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  ""
                    },
                    {
                        "Status":  "OK",
@@ -313,7 +373,9 @@
                        "Object":  "DEMO-GROUP",
                        "Result":  "6 Snapshot(s), 2 vDisk-Seite(n) mit CDP, 0 Rollback(s)",
                        "Recommendation":  "",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  ""
                    },
                    {
                        "Status":  "OK",
@@ -323,7 +385,9 @@
                        "Object":  "SDS-A",
                        "Result":  "38.4 GB Cache (60 % des RAM)",
                        "Recommendation":  "",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  ""
                    },
                    {
                        "Status":  "OK",
@@ -333,7 +397,9 @@
                        "Object":  "SDS-A",
                        "Result":  "WritebackGlobal",
                        "Recommendation":  "",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  ""
                    },
                    {
                        "Status":  "OK",
@@ -343,7 +409,9 @@
                        "Object":  "SDS-B",
                        "Result":  "WritebackGlobal",
                        "Recommendation":  "",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  ""
                    },
                    {
                        "Status":  "OK",
@@ -353,7 +421,9 @@
                        "Object":  "10.30.1.11 -\u003e 10.30.1.12",
                        "Result":  "MTU 9000 durchgängig",
                        "Recommendation":  "",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  ""
                    },
                    {
                        "Status":  "OK",
@@ -361,9 +431,11 @@
                        "Category":  "Spiegelstrecke",
                        "Check":  "Netzlaufzeit",
                        "Object":  "10.30.1.11 -\u003e 10.30.1.12",
-                       "Result":  "Ø 0 ms, max 1 ms, kein Verlust",
+                       "Result":  "TCP-Verbindungsaufbau Port 3260: Median 0.21 ms, max 0.48 ms (20 Messungen); Ping Ø \u003c 1 ms",
                        "Recommendation":  "",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  ""
                    },
                    {
                        "Status":  "OK",
@@ -373,7 +445,9 @@
                        "Object":  "VD-SQL01",
                        "Result":  "Online, MultiPathMirrored, 2048.0 GB",
                        "Recommendation":  "",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  ""
                    },
                    {
                        "Status":  "OK",
@@ -383,7 +457,9 @@
                        "Object":  "SDS-A",
                        "Result":  "Online",
                        "Recommendation":  "",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  ""
                    },
                    {
                        "Status":  "OK",
@@ -393,7 +469,9 @@
                        "Object":  "SDS-B",
                        "Result":  "Online",
                        "Recommendation":  "",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  ""
                    },
                    {
                        "Status":  "OK",
@@ -403,7 +481,9 @@
                        "Object":  "SDS-A",
                        "Result":  "16 logische CPUs, Auslastung 38 %; 2 für DataCore-Poller reserviert",
                        "Recommendation":  "",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  ""
                    },
                    {
                        "Status":  "OK",
@@ -413,7 +493,9 @@
                        "Object":  "SDS-A",
                        "Result":  "Höchstleistung",
                        "Recommendation":  "",
-                       "Details":  ""
+                       "Details":  "",
+                       "Accepted":  "",
+                       "Points":  ""
                    }
                ],
     "Measurements":  [
@@ -501,6 +583,8 @@
                        "Warnings":  20,
                        "Infos":  1,
                        "Ok":  19,
+                       "ToolGaps":  0,
+                       "Complete":  true,
                        "Categories":  [
                                           {
                                               "Category":  "Verfügbarkeit",
@@ -607,9 +691,231 @@
                                               "Ok":  1
                                           }
                                       ],
-                       "Summary":  "Gesamtbewertung: Rot (34 von 100 Punkten)\r\nKritisch: 1   Warnungen: 20   Hinweise: 1   OK: 19\r\nEs gibt kritische Befunde, die Verfügbarkeit oder Leistung unmittelbar gefährden. Diese zuerst beheben.\r\n\r\nVerfügbarkeit: 4 Warnung(en)  |  Leistung: 5 Warnung(en)  |  Schutz/DR: 1 Warnung(en)  |  Betrieb: kritisch\r\n\r\nLeistung:\r\nSDS-A: 412 IOPS von Hosts, mittlere Antwortzeit 14.8 ms - zu hoch. Wahrscheinliche Ursache: Spiegelziel SDS-B braucht 9.6 ms pro Spiegel-Schreibvorgang.\r\nReplikation VD-FILE01: 18.2 MB/s übertragen, 9 830 MB ausstehend.\r\n\r\nWichtigste Maßnahmen:\r\n1. [Kritisch] S.M.A.R.T. - Disk 7 on SDS-B: Disk vorsorglich ersetzen\r\n2. [Warnung] Getrennte Subnetze je Pfad - SDS-A: Jedem Pfad ein eigenes Subnetz geben (z. B. /24 je Netz) - auf allen Servern UND auf den Hosts\r\n3. [Warnung] Netzwerkkarten-Typ - MR1 (SDS-A-MR1, 10.30.1.11/16): Im Hypervisor auf VMXNET3 (paravirtualisiert) umstellen\r\n4. [Warnung] Alarmierung (E-Mail/Syslog) - DEMO-GROUP: SMTP oder Syslog einrichten, damit Ausfälle und Warnungen jemand erfährt\r\n5. [Warnung] Konfigurationssicherung - SDS-A: Konfiguration nach jeder Änderung und regelmäßig sichern\r\n6. [Warnung] Virenschutz-Ausnahmen - SDS-A: Ausnahmen gemäß DataCore-Empfehlung setzen"
+                       "ScoreBreakdown":  [
+                                              {
+                                                  "Status":  "Kritisch",
+                                                  "Check":  "S.M.A.R.T.",
+                                                  "Category":  "Pools \u0026 Disks",
+                                                  "Objects":  1,
+                                                  "Points":  20,
+                                                  "Gain":  20,
+                                                  "ScoreAfter":  54,
+                                                  "GradeAfter":  "Gelb"
+                                              },
+                                              {
+                                                  "Status":  "Info",
+                                                  "Check":  "Witness (Split-Brain-Schutz)",
+                                                  "Category":  "Verfügbarkeit",
+                                                  "Objects":  1,
+                                                  "Points":  1,
+                                                  "Gain":  1,
+                                                  "ScoreAfter":  35,
+                                                  "GradeAfter":  "Rot"
+                                              },
+                                              {
+                                                  "Status":  "Warnung",
+                                                  "Check":  "Aktive Pfade je vDisk",
+                                                  "Category":  "Host-Pfade",
+                                                  "Objects":  1,
+                                                  "Points":  3,
+                                                  "Gain":  0,
+                                                  "ScoreAfter":  34,
+                                                  "GradeAfter":  "Rot"
+                                              },
+                                              {
+                                                  "Status":  "Warnung",
+                                                  "Check":  "Alarme letzte 24 h",
+                                                  "Category":  "Monitore \u0026 Alarme",
+                                                  "Objects":  1,
+                                                  "Points":  3,
+                                                  "Gain":  0,
+                                                  "ScoreAfter":  34,
+                                                  "GradeAfter":  "Rot"
+                                              },
+                                              {
+                                                  "Status":  "Warnung",
+                                                  "Check":  "Alarmierung (E-Mail/Syslog)",
+                                                  "Category":  "Betrieb",
+                                                  "Objects":  1,
+                                                  "Points":  3,
+                                                  "Gain":  0,
+                                                  "ScoreAfter":  34,
+                                                  "GradeAfter":  "Rot"
+                                              },
+                                              {
+                                                  "Status":  "Warnung",
+                                                  "Check":  "Antwortzeit für Hosts",
+                                                  "Category":  "Leistung",
+                                                  "Objects":  1,
+                                                  "Points":  3,
+                                                  "Gain":  0,
+                                                  "ScoreAfter":  34,
+                                                  "GradeAfter":  "Rot"
+                                              },
+                                              {
+                                                  "Status":  "Warnung",
+                                                  "Check":  "Energiesparen der Karte",
+                                                  "Category":  "Netzwerk",
+                                                  "Objects":  1,
+                                                  "Points":  3,
+                                                  "Gain":  0,
+                                                  "ScoreAfter":  34,
+                                                  "GradeAfter":  "Rot"
+                                              },
+                                              {
+                                                  "Status":  "Warnung",
+                                                  "Check":  "Fehlschlagende Anmeldeversuche",
+                                                  "Category":  "Spiegelstrecke",
+                                                  "Objects":  1,
+                                                  "Points":  3,
+                                                  "Gain":  0,
+                                                  "ScoreAfter":  34,
+                                                  "GradeAfter":  "Rot"
+                                              },
+                                              {
+                                                  "Status":  "Warnung",
+                                                  "Check":  "Freie Kapazität",
+                                                  "Category":  "Pools \u0026 Disks",
+                                                  "Objects":  1,
+                                                  "Points":  3,
+                                                  "Gain":  0,
+                                                  "ScoreAfter":  34,
+                                                  "GradeAfter":  "Rot"
+                                              },
+                                              {
+                                                  "Status":  "Warnung",
+                                                  "Check":  "Freier Arbeitsspeicher",
+                                                  "Category":  "Server \u0026 Cache",
+                                                  "Objects":  1,
+                                                  "Points":  3,
+                                                  "Gain":  0,
+                                                  "ScoreAfter":  34,
+                                                  "GradeAfter":  "Rot"
+                                              },
+                                              {
+                                                  "Status":  "Warnung",
+                                                  "Check":  "Getrennte Subnetze je Pfad",
+                                                  "Category":  "Netzwerk",
+                                                  "Objects":  1,
+                                                  "Points":  3,
+                                                  "Gain":  0,
+                                                  "ScoreAfter":  34,
+                                                  "GradeAfter":  "Rot"
+                                              },
+                                              {
+                                                  "Status":  "Warnung",
+                                                  "Check":  "Host erreicht beide Spiegelseiten",
+                                                  "Category":  "Verfügbarkeit",
+                                                  "Objects":  1,
+                                                  "Points":  3,
+                                                  "Gain":  0,
+                                                  "ScoreAfter":  34,
+                                                  "GradeAfter":  "Rot"
+                                              },
+                                              {
+                                                  "Status":  "Warnung",
+                                                  "Check":  "I/O latency",
+                                                  "Category":  "Monitore \u0026 Alarme",
+                                                  "Objects":  1,
+                                                  "Points":  3,
+                                                  "Gain":  0,
+                                                  "ScoreAfter":  34,
+                                                  "GradeAfter":  "Rot"
+                                              },
+                                              {
+                                                  "Status":  "Warnung",
+                                                  "Check":  "Initiator-IPs des Hosts",
+                                                  "Category":  "Host-Pfade",
+                                                  "Objects":  1,
+                                                  "Points":  3,
+                                                  "Gain":  0,
+                                                  "ScoreAfter":  34,
+                                                  "GradeAfter":  "Rot"
+                                              },
+                                              {
+                                                  "Status":  "Warnung",
+                                                  "Check":  "Konfigurationssicherung",
+                                                  "Category":  "Betrieb",
+                                                  "Objects":  1,
+                                                  "Points":  3,
+                                                  "Gain":  0,
+                                                  "ScoreAfter":  34,
+                                                  "GradeAfter":  "Rot"
+                                              },
+                                              {
+                                                  "Status":  "Warnung",
+                                                  "Check":  "Lizenzablauf",
+                                                  "Category":  "Lizenz \u0026 Software",
+                                                  "Objects":  1,
+                                                  "Points":  3,
+                                                  "Gain":  0,
+                                                  "ScoreAfter":  34,
+                                                  "GradeAfter":  "Rot"
+                                              },
+                                              {
+                                                  "Status":  "Warnung",
+                                                  "Check":  "Netzwerkkarten-Typ",
+                                                  "Category":  "Netzwerk",
+                                                  "Objects":  1,
+                                                  "Points":  3,
+                                                  "Gain":  0,
+                                                  "ScoreAfter":  34,
+                                                  "GradeAfter":  "Rot"
+                                              },
+                                              {
+                                                  "Status":  "Warnung",
+                                                  "Check":  "Pfadtrennung Spiegel-Sessions",
+                                                  "Category":  "Spiegelstrecke",
+                                                  "Objects":  1,
+                                                  "Points":  3,
+                                                  "Gain":  0,
+                                                  "ScoreAfter":  34,
+                                                  "GradeAfter":  "Rot"
+                                              },
+                                              {
+                                                  "Status":  "Warnung",
+                                                  "Check":  "Replikationsrückstand",
+                                                  "Category":  "Replikation \u0026 Schutz",
+                                                  "Objects":  1,
+                                                  "Points":  3,
+                                                  "Gain":  0,
+                                                  "ScoreAfter":  34,
+                                                  "GradeAfter":  "Rot"
+                                              },
+                                              {
+                                                  "Status":  "Warnung",
+                                                  "Check":  "Spiegel-Resynchronisation",
+                                                  "Category":  "vDisks \u0026 Spiegel",
+                                                  "Objects":  1,
+                                                  "Points":  3,
+                                                  "Gain":  0,
+                                                  "ScoreAfter":  34,
+                                                  "GradeAfter":  "Rot"
+                                              },
+                                              {
+                                                  "Status":  "Warnung",
+                                                  "Check":  "Spiegel-Schreiblatenz",
+                                                  "Category":  "Leistung",
+                                                  "Objects":  1,
+                                                  "Points":  3,
+                                                  "Gain":  0,
+                                                  "ScoreAfter":  34,
+                                                  "GradeAfter":  "Rot"
+                                              },
+                                              {
+                                                  "Status":  "Warnung",
+                                                  "Check":  "Virenschutz-Ausnahmen",
+                                                  "Category":  "Windows",
+                                                  "Objects":  1,
+                                                  "Points":  3,
+                                                  "Gain":  0,
+                                                  "ScoreAfter":  34,
+                                                  "GradeAfter":  "Rot"
+                                              }
+                                          ],
+                       "Summary":  "Gesamtbewertung: Rot (34 von 100 Punkten)\r\nKritisch: 1   Warnungen: 20   Hinweise: 1   OK: 19\r\nEs gibt kritische Befunde, die Verfügbarkeit oder Leistung unmittelbar gefährden. Diese zuerst beheben.\r\n\r\nVerfügbarkeit: 4 Warnung(en)  |  Leistung: 5 Warnung(en)  |  Schutz/DR: 1 Warnung(en)  |  Betrieb: kritisch\r\n\r\nLeistung:\r\nSDS-A: 412 IOPS von Hosts, mittlere Antwortzeit 14.8 ms - zu hoch. Wahrscheinliche Ursache: Spiegelziel SDS-B braucht 9.6 ms pro Spiegel-Schreibvorgang.\r\nReplikation VD-FILE01: 18.2 MB/s übertragen, 9 830 MB ausstehend.\r\n\r\nWichtigste Maßnahmen:\r\n1. [Kritisch] S.M.A.R.T. - Disk 7 on SDS-B: Disk vorsorglich ersetzen\r\n2. [Warnung] Getrennte Subnetze je Pfad - SDS-A: Jedem Pfad ein eigenes Subnetz geben (z. B. /24 je Netz) - auf allen Servern UND auf den Hosts\r\n3. [Warnung] Netzwerkkarten-Typ - MR1 (SDS-A-MR1, 10.30.1.11/16): Im Hypervisor auf VMXNET3 (paravirtualisiert) umstellen\r\n4. [Warnung] Alarmierung (E-Mail/Syslog) - DEMO-GROUP: SMTP oder Syslog einrichten, damit Ausfälle und Warnungen jemand erfährt\r\n5. [Warnung] Konfigurationssicherung - SDS-A: Konfiguration nach jeder Änderung und regelmäßig sichern\r\n6. [Warnung] Virenschutz-Ausnahmen - SDS-A: Ausnahmen gemäß DataCore-Empfehlung setzen\r\n\r\nPunkte: 100 - 20 (1 Prüfung(en) kritisch) - 45 (20 Prüfung(en) mit Warnung, höchstens 45) - 1 (1 Prüfung(en) mit Hinweis) = 34\r\nAbzug je Art von Befund (Prüfung), nicht je Objekt: kritisch 20 (höchstens 60), Warnung 3 (höchstens 45), Hinweis 1 (höchstens 5).\r\nWas das Beheben bringt (alle Objekte der Prüfung; per Ausnahmeliste akzeptieren zählt genauso):\r\n  +20 -\u003e 54 Punkte, Ampel Gelb: [Kritisch] S.M.A.R.T. (1 Objekt)\r\n  +1 -\u003e 35 Punkte, Ampel Rot: [Info] Witness (Split-Brain-Schutz) (1 Objekt)\r\n  +0 (Obergrenze für mit Warnung erreicht), Ampel Rot: [Warnung] Aktive Pfade je vDisk (1 Objekt)\r\n  +0 (Obergrenze für mit Warnung erreicht), Ampel Rot: [Warnung] Alarme letzte 24 h (1 Objekt)\r\n  +0 (Obergrenze für mit Warnung erreicht), Ampel Rot: [Warnung] Alarmierung (E-Mail/Syslog) (1 Objekt)\r\n  +0 (Obergrenze für mit Warnung erreicht), Ampel Rot: [Warnung] Antwortzeit für Hosts (1 Objekt)\r\n  +0 (Obergrenze für mit Warnung erreicht), Ampel Rot: [Warnung] Energiesparen der Karte (1 Objekt)\r\n  +0 (Obergrenze für mit Warnung erreicht), Ampel Rot: [Warnung] Fehlschlagende Anmeldeversuche (1 Objekt)\r\n  +0 (Obergrenze für mit Warnung erreicht), Ampel Rot: [Warnung] Freie Kapazität (1 Objekt)\r\n  +0 (Obergrenze für mit Warnung erreicht), Ampel Rot: [Warnung] Freier Arbeitsspeicher (1 Objekt)\r\n  +0 (Obergrenze für mit Warnung erreicht), Ampel Rot: [Warnung] Getrennte Subnetze je Pfad (1 Objekt)\r\n  +0 (Obergrenze für mit Warnung erreicht), Ampel Rot: [Warnung] Host erreicht beide Spiegelseiten (1 Objekt)\r\n  +0 (Obergrenze für mit Warnung erreicht), Ampel Rot: [Warnung] I/O latency (1 Objekt)\r\n  +0 (Obergrenze für mit Warnung erreicht), Ampel Rot: [Warnung] Initiator-IPs des Hosts (1 Objekt)\r\n  +0 (Obergrenze für mit Warnung erreicht), Ampel Rot: [Warnung] Konfigurationssicherung (1 Objekt)\r\n  +0 (Obergrenze für mit Warnung erreicht), Ampel Rot: [Warnung] Lizenzablauf (1 Objekt)\r\n  +0 (Obergrenze für mit Warnung erreicht), Ampel Rot: [Warnung] Netzwerkkarten-Typ (1 Objekt)\r\n  +0 (Obergrenze für mit Warnung erreicht), Ampel Rot: [Warnung] Pfadtrennung Spiegel-Sessions (1 Objekt)\r\n  +0 (Obergrenze für mit Warnung erreicht), Ampel Rot: [Warnung] Replikationsrückstand (1 Objekt)\r\n  +0 (Obergrenze für mit Warnung erreicht), Ampel Rot: [Warnung] Spiegel-Resynchronisation (1 Objekt)\r\n  +0 (Obergrenze für mit Warnung erreicht), Ampel Rot: [Warnung] Spiegel-Schreiblatenz (1 Objekt)\r\n  +0 (Obergrenze für mit Warnung erreicht), Ampel Rot: [Warnung] Virenschutz-Ausnahmen (1 Objekt)"
                    },
-    "MeasurementText":  "=== Server (Fe = Host-Zugriffe, Mirror = eingehende Spiegel-Schreibvorgänge) - Intervall 60 s ===\r\nName  FeIOPS FeLatMs MirrorIOPS MirrorLatMs PoolIOPS PoolLatMs MBps CacheWriteHitPct CacheReadHitPct\r\n----  ------ ------- ---------- ----------- -------- --------- ---- ---------------- ---------------\r\nSDS-A    412    14.8        3.1         1.2       96       1.1 51.5             99.2            71.4\r\nSDS-B      0                288         9.6       81       1.2   36               99\r\n\r\n=== Disk-Pools - Intervall 60 s ===\r\nName           IOPS ReadIOPS WriteIOPS MBps LatMs ReadLatMs WriteLatMs\r\n----           ---- -------- --------- ---- ----- --------- ----------\r\nPool1 on SDS-A   96       41        55 38.2   1.1       0.9        1.3\r\n\r\n=== Frontend- und Spiegel-Ports - Intervall 60 s ===\r\nName               Role     IOPS MBps LatMs ErrorsDelta BusyDelta\r\n----               ----     ---- ---- ----- ----------- ---------\r\nSDS-A-FE1 on SDS-A Frontend  208   26  14.5           0         0\r\nSDS-B-MR1 on SDS-B Mirror    288   36   9.4           0         0\r\n\r\n=== Replikationen - Intervall 60 s ===\r\nName                      MBps MBToSend TimeLagSec InitPct BufferFreePct\r\n----                      ---- -------- ---------- ------- -------------\r\nVD-FILE01 from DEMO-GROUP 18.2     9830       2550                    64\r\n\r\nEinheiten: IOPS = Operationen/s, MBps = MB/s, *LatMs = mittlere Antwortzeit in ms, *Pct = Prozent.\r\n",
+    "MeasurementText":  "=== Server (Fe = Host-Zugriffe, Mirror = eingehende Spiegel-Schreibvorgänge) - Intervall 60 s ===\r\nName  FeIOPS FeLatMs FeLatMsMax MirrorIOPS MirrorLatMs MirrorLatMsMax PoolIOPS PoolLatMs MBps\r\n----  ------ ------- ---------- ---------- ----------- -------------- -------- --------- ----\r\nSDS-A    412    14,8                   3,1         1,2                      96       1,1 51,5\r\nSDS-B      0                           288         9,6                      81       1,2   36\r\n\r\n=== Disk-Pools - Intervall 60 s ===\r\nName           IOPS ReadIOPS WriteIOPS MBps LatMs LatMsMax ReadLatMs WriteLatMs\r\n----           ---- -------- --------- ---- ----- -------- --------- ----------\r\nPool1 on SDS-A   96       41        55 38,2   1,1                0,9        1,3\r\n\r\n=== Frontend- und Spiegel-Ports - Intervall 60 s ===\r\nName               Role     IOPS MBps LatMs ErrorsDelta BusyDelta\r\n----               ----     ---- ---- ----- ----------- ---------\r\nSDS-B-MR1 on SDS-B Mirror    288   36   9,4           0         0\r\nSDS-A-FE1 on SDS-A Frontend  208   26  14,5           0         0\r\n\r\n=== Replikationen - Intervall 60 s ===\r\nName                      MBps MBToSend TimeLagSec InitPct BufferFreePct\r\n----                      ---- -------- ---------- ------- -------------\r\nVD-FILE01 from DEMO-GROUP 18,2     9830       2550                    64\r\n\r\nEinheiten: IOPS = Operationen/s, MBps = MB/s, *LatMs = mittlere Antwortzeit in ms, *Max = Spitzenwert des schlechtesten Teilintervalls (ca. 5 s, nur bei Last), *Pct = Prozent. Sortiert nach Last.\r\n",
     "InventoryText":  "=== Servergruppe DEMO-GROUP - Server ===\r\nServer Status Version     Cache           RAM   Frei   CacheGröße CPU     \r\n------ ------ -------     -----           ---   ----   ---------- ---     \r\nSDS-A  Online 10.0 PSP 22 WritebackGlobal 64 GB 9.8 GB 38.4 GB    16 Kerne\r\nSDS-B  Online 10.0 PSP 22 WritebackGlobal 64 GB 1.4 GB 38.4 GB    16 Kerne\r\n\r\n=== Disk-Pools ===\r\nPool           Status  Tiering Tiers Disks Frei Gesamt   \r\n----           ------  ------- ----- ----- ---- ------   \r\nPool1 on SDS-A Running    True 1,2,3    12 14 % 15 360 GB\r\nPool1 on SDS-B Running    True 1,2,3    12 41 % 15 360 GB\r\n\r\n=== Virtuelle Disks ===\r\nvDisk     Typ               Größe   Status Ausgeliefert Seiten                          \r\n-----     ---               -----   ------ ------------ ------                          \r\nVD-SQL01  MultiPathMirrored 2048 GB Online         True SDS-A:UpToDate, SDS-B:UpToDate  \r\nVD-FILE01 MultiPathMirrored 4096 GB Online         True SDS-A:UpToDate, SDS-B:Recovering\r\n\r\n=== Host-Pfade: esx02.demo.local ===\r\nvDisk    Ziel               Aktiv Verbindung            \r\n-----    ----               ----- ----------            \r\nVD-SQL01 SDS-A-FE1 on SDS-A  True 10.20.1.12-\u003e10.20.1.11\r\nVD-SQL01 SDS-A-FE2 on SDS-A  True 10.20.2.12-\u003e10.20.2.11\r\nVD-SQL01 SDS-B-FE1 on SDS-B False                       \r\nVD-SQL01 SDS-B-FE2 on SDS-B False\r\n\r\n",
     "Comparison":  null
 }

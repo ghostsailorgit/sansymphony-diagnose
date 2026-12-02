@@ -8,7 +8,7 @@ Schwerpunkt: keine stillen Lücken mehr – was nicht geprüft werden konnte, wi
 
 ### Neu
 - Bereich **Tool**: gescheiterte oder in der SANsymphony-Version fehlende Abfragen, fehlende Objekteigenschaften (Datenmodell-Prüfung), nicht lesbare Leistungszähler und Snapshots ohne Zeitstempel werden gemeldet. Tool-Befunde zählen nicht zur Punktzahl; die Zusammenfassung meldet „Ergebnis unvollständig“.
-- Spiegelstrecke: Laufzeit unter 1 ms per TCP-Verbindungsaufbau zu Port 3260 (Median/Max aus 10 Messungen), Schwellwerte `RttWarnMs` = 1 und `RttCritMs` = 5.
+- Spiegelstrecke: Laufzeit unter 1 ms per TCP-Verbindungsaufbau zu Port 3260 (Median/Max aus 20 Messungen), Schwellwerte `RttWarnMs` = 1 und `RttCritMs` = 5.
 - Konsolenmodus: Prüfung auf Administratorrechte und Exit-Codes (0 Grün, 1 Gelb, 2 Rot, 3 Diagnose nicht möglich).
 - **Offline-Analyse**: „Rohdaten speichern“ bzw. `-ExportRaw datei.zip` zeichnet alle Antworten der DataCore-Cmdlets eines Laufs auf (inkl. Leistungszähler und Fehler); „Offline-Analyse …“ bzw. `-ImportRaw datei.zip` wertet sie auf einem beliebigen Rechner erneut aus – ohne SANsymphony und ohne Administratorrechte, auch mit neuerer Tool-Version. Prüfungen, die den Server selbst brauchen (Windows, Netzwerk, Spiegelstrecke, Uhrzeit), entfallen offline und werden im Bereich „Tool“ genannt; Altersprüfungen beziehen sich auf den Aufzeichnungszeitpunkt. Die Antworten werden beim Aufzeichnen in neutrale Daten umgewandelt (Aufzählungswerte als Text, Objekte mit ihrer Textdarstellung) – `Export-Clixml` allein speichert DataCore-Statuswerte als Zahlen, offline wurde daraus im ersten Test ein roter Bericht mit 55 kritischen Befunden.
 - Oberfläche: Schalter „Rohdaten speichern“ und Schaltfläche „Offline-Analyse …“; „Tiefenanalyse“ kürzer beschriftet (Details im Tooltip).
@@ -27,6 +27,7 @@ Schwerpunkt: keine stillen Lücken mehr – was nicht geprüft werden konnte, wi
 - Virenschutz: Erkennung eines anderen Virenschutzes bzw. Defender im Passivmodus; Prozess-Ausnahmen werden angezeigt.
 
 ### Geändert
+- Standard-Messdauer 60 s statt 30 s (Oberfläche und `-Seconds`): doppelt so viele 5-s-Teilintervalle, kurze Lastspitzen werden seltener verpasst. Spiegelstrecke: 10 statt 5 Pings (Paketverlust in 10-%-Schritten) und 20 statt 10 TCP-Laufzeitmessungen, damit einzelne Ausreißer von wiederkehrenden zu unterscheiden sind (Feldtest: einmal 56 ms bei 0,18 ms Median). Ein Lauf dauert dadurch etwa 40 s länger; die Last auf den Servern bleibt vernachlässigbar.
 - Ping-Auswertung sprachunabhängig (Antworten über `TTL=` statt über übersetzte Statistikzeilen) – bisher meldete ein nicht deutsch-/englischsprachiges Windows 100 % Paketverlust.
 - Antwortet die Gegenstelle nicht auf Ping, ist Port 3260 aber erreichbar: Hinweis „ICMP gefiltert“ statt Paketverlust- und MTU-Alarm.
 - Firewall: Prüfung je Port (3260, 3793) auf eine wirksame eingehende Freigabe; Regeln mit Port „Any“ zählen nur ohne Programm-, Dienst-, Paket- oder Benutzerbindung oder für DataCore-Programme.

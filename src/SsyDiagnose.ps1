@@ -21,7 +21,7 @@
 [CmdletBinding()]
 param(
     [switch]$NoGui,
-    [ValidateRange(10, 600)][int]$Seconds = 30,
+    [ValidateRange(10, 600)][int]$Seconds = 60,
     [switch]$SkipPerformance,
     [switch]$DeepAnalysis,
     [string]$ReportPath,
@@ -1198,11 +1198,13 @@ function Test-SsyNetwork {
         $pairs = @($out | Select-Object Lokal, Gegenstelle -Unique)
         foreach ($pr in $pairs) {
             $obj = "$($pr.Lokal) -> $($pr.Gegenstelle)"
-            $r = Invoke-SsyPing -Source $pr.Lokal -Target $pr.Gegenstelle -Count 5
-            $rtt = $null; try { $rtt = Measure-SsyTcpRtt -Source $pr.Lokal -Target $pr.Gegenstelle } catch { Write-SsyLog "TCP-Laufzeitmessung $obj fehlgeschlagen: $($_.Exception.Message)" }
+            # 10 Pings (Verlust in 10-%-Schritten statt 20 %) und 20 TCP-Messungen (einzelne Ausreißer von Wiederholungen unterscheiden)
+            $pingCount = 10
+            $r = Invoke-SsyPing -Source $pr.Lokal -Target $pr.Gegenstelle -Count $pingCount
+            $rtt = $null; try { $rtt = Measure-SsyTcpRtt -Source $pr.Lokal -Target $pr.Gegenstelle -Count 20 } catch { Write-SsyLog "TCP-Laufzeitmessung $obj fehlgeschlagen: $($_.Exception.Message)" }
             $icmpBlocked = ($r.Replies -eq 0 -and $rtt)
             if ($icmpBlocked) { Add-SsyCheck 'Spiegelstrecke' 'Erreichbarkeit/Paketverlust' $obj 'Info' 'Ping wird nicht beantwortet, iSCSI-Port 3260 ist aber erreichbar - ICMP vermutlich gefiltert' 'Für Paketverlust- und MTU-Prüfung ICMP auf den Spiegelnetzen zulassen' }
-            elseif ($r.LossPct -gt 0) { Add-SsyCheck 'Spiegelstrecke' 'Erreichbarkeit/Paketverlust' $obj 'Warnung' "$($r.LossPct) % Verlust ($($r.Replies) von 5 Antworten), Ø $(Format-SsyPingMs $r.AvgMs), max $(Format-SsyPingMs $r.MaxMs)" 'Netzpfad (NIC, vSwitch, Switch) prüfen' }
+            elseif ($r.LossPct -gt 0) { Add-SsyCheck 'Spiegelstrecke' 'Erreichbarkeit/Paketverlust' $obj 'Warnung' "$($r.LossPct) % Verlust ($($r.Replies) von $pingCount Antworten), Ø $(Format-SsyPingMs $r.AvgMs), max $(Format-SsyPingMs $r.MaxMs)" 'Netzpfad (NIC, vSwitch, Switch) prüfen' }
             if ($rtt) {
                 $txt = "TCP-Verbindungsaufbau Port 3260: Median $($rtt.MedianMs) ms, max $($rtt.MaxMs) ms ($($rtt.Samples) Messungen); Ping Ø $(Format-SsyPingMs $r.AvgMs)"
                 $st = if ($rtt.MedianMs -ge $script:T.RttCritMs) { 'Kritisch' } elseif ($rtt.MedianMs -ge $script:T.RttWarnMs) { 'Warnung' } else { 'OK' }
@@ -1286,7 +1288,7 @@ function Get-SsySnapshot {
 # Misst in mehreren Schnappschüssen (alle T.SampleSec Sekunden). Ergebnis je Objekt: Mittelwert über die ganze Messung (wie bisher)
 # plus Spitzenwerte (*Max) aus den Einzelintervallen - kurze Latenzspitzen gehen im Mittel sonst unter.
 # Spitzen der Latenz zählen nur aus Intervallen mit nennenswerter Last (T.MinIops), sonst erzeugt eine einzelne I/O Scheinspitzen.
-function Measure-SsyPerformance([int]$Seconds = 30) {
+function Measure-SsyPerformance([int]$Seconds = 60) {
     $n = if (Test-SsyOffline) { [math]::Max(1, [int]$script:Raw.Meta.Snapshots - 1) } else { [math]::Max(1, [int][math]::Floor($Seconds / [math]::Max(1, $script:T.SampleSec))) }
     if ($script:Raw -and $script:Raw.Mode -eq 'Record') { $script:Raw.Meta['Snapshots'] = $n + 1 }
     $snaps = New-Object System.Collections.Generic.List[object]
@@ -1620,7 +1622,7 @@ $($rows -join "`n")
 "@
 }
 
-function Invoke-SsyDiagnosis([int]$Seconds = 30, [switch]$SkipPerformance, [switch]$DeepAnalysis, [string]$ToolVersion = '', $Compare = $null, [string]$ExportRaw, [string]$ImportRaw, [string]$ConfigPath) {
+function Invoke-SsyDiagnosis([int]$Seconds = 60, [switch]$SkipPerformance, [switch]$DeepAnalysis, [string]$ToolVersion = '', $Compare = $null, [string]$ExportRaw, [string]$ImportRaw, [string]$ConfigPath) {
     $script:Checks = New-Object System.Collections.Generic.List[object]
     $script:Inventory = New-Object System.Text.StringBuilder
     $script:PerfNarrative = ''
@@ -1720,7 +1722,7 @@ function New-SsyDemoResult([string]$ToolVersion = '') {
         @('Netzwerk', 'Energiesparen der Karte', 'FE1 (SDS-A-FE1, 10.20.1.11/24)', 'Warnung', 'Windows darf die Karte zum Energiesparen abschalten', 'In den Karteneigenschaften die Energiesparoption deaktivieren'),
         @('Netzwerk', 'DataCore-Verwaltungsport 3793', 'SDS-B', 'OK', 'sds-b.demo.local (10.10.0.12) erreichbar', ''),
         @('Spiegelstrecke', 'Pfadtrennung Spiegel-Sessions', 'SDS-A', 'Warnung', 'Alle ausgehenden Spiegel-Sessions (10.30.1.12, 10.30.2.12) nutzen dieselbe Quell-IP 10.30.1.11 - die zweite Spiegelkarte sendet nicht', 'Spiegelnetze in getrennte Subnetze legen, damit jeder Spiegelpfad seine eigene Karte nutzt'),
-        @('Spiegelstrecke', 'Netzlaufzeit', '10.30.1.11 -> 10.30.1.12', 'OK', 'TCP-Verbindungsaufbau Port 3260: Median 0.21 ms, max 0.48 ms (10 Messungen); Ping Ø < 1 ms', ''),
+        @('Spiegelstrecke', 'Netzlaufzeit', '10.30.1.11 -> 10.30.1.12', 'OK', 'TCP-Verbindungsaufbau Port 3260: Median 0.21 ms, max 0.48 ms (20 Messungen); Ping Ø < 1 ms', ''),
         @('Spiegelstrecke', 'MTU Ende-zu-Ende', '10.30.1.11 -> 10.30.1.12', 'OK', 'MTU 9000 durchgängig', ''),
         @('Spiegelstrecke', 'Fehlschlagende Anmeldeversuche', '10.20.1.12 -> 10.20.2.11 (FE2)', 'Warnung', 'Initiator 10.20.1.12 versucht sich anzumelden, liegt aber nicht im Subnetz der Zielkarte', 'Auf der Initiator-Seite einen Netzwerkport im passenden Subnetz verwenden (z. B. ESXi: VMkernel-Port mit /24 im Zielnetz)'),
         @('Leistung', 'Antwortzeit für Hosts', 'SDS-A', 'Warnung', '14.8 ms bei 412 IOPS / 51.5 MB/s', 'Wahrscheinliche Ursache: Spiegelziel SDS-B braucht 9.6 ms pro Spiegel-Schreibvorgang'),
@@ -1824,7 +1826,7 @@ function Show-SsyGui([switch]$NoShow, $Result = $null, [string]$CaptureDir) {
     $btnRun = & $mk System.Windows.Forms.Button 'Diagnose starten' 130; $btnRun.Height = 28
     $btnStop = & $mk System.Windows.Forms.Button 'Abbrechen' 85; $btnStop.Height = 28; $btnStop.Enabled = $false
     $lblSec = & $mk System.Windows.Forms.Label 'Messdauer:' 70; $lblSec.TextAlign = 'MiddleRight'; $lblSec.Height = 28
-    $cmbSec = & $mk System.Windows.Forms.ComboBox '' 70; $cmbSec.DropDownStyle = 'DropDownList'; [void]$cmbSec.Items.AddRange(@('15 s', '30 s', '60 s', '120 s', '300 s')); $cmbSec.SelectedIndex = 1
+    $cmbSec = & $mk System.Windows.Forms.ComboBox '' 70; $cmbSec.DropDownStyle = 'DropDownList'; [void]$cmbSec.Items.AddRange(@('15 s', '30 s', '60 s', '120 s', '300 s')); $cmbSec.SelectedIndex = 2
     $chkPerf = & $mk System.Windows.Forms.CheckBox 'Leistung messen' 120; $chkPerf.Checked = $true; $chkPerf.Height = 28
     $chkDeep = & $mk System.Windows.Forms.CheckBox 'Tiefenanalyse (20 s)' 145; $chkDeep.Height = 28
     $chkRaw = & $mk System.Windows.Forms.CheckBox 'Rohdaten speichern' 135; $chkRaw.Height = 28

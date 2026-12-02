@@ -10,7 +10,7 @@ Start
 1. ZIP auf einen SANsymphony-Server kopieren und entpacken.
 2. Start-SsyDiagnose.cmd doppelklicken (UAC-Abfrage bestätigen).
 3. Optionen wählen und "Diagnose starten":
-   - Messdauer (15 s bis 5 min) - für Leistungswerte während typischer Last messen
+   - Messdauer (15 s bis 5 min, Standard 60 s) - für Leistungswerte während typischer Last messen
    - "Leistung messen" abwählen für eine schnelle Konfigurationsprüfung
    - "Tiefenanalyse": 20 s Paketmitschnitt (pktmon) der iSCSI-Anmeldungen; erkennt Hosts
      oder Partner, die sich mit falscher Quell-IP anmelden. Läuft nur, wenn kein anderer

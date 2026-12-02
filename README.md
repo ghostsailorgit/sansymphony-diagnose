@@ -91,7 +91,7 @@ Weitere Funktionen: Ampel mit Punktzahl, Kacheln je Bereich (Klick filtert), Ges
 | Schalter | Bedeutung |
 |---|---|
 | `-NoGui` | Konsolenausgabe statt Fenster |
-| `-Seconds n` | Messdauer (10–600 s, Standard 30) |
+| `-Seconds n` | Messdauer (10–600 s, Standard 60) |
 | `-SkipPerformance` | nur Konfiguration prüfen, keine Leistungsmessung |
 | `-DeepAnalysis` | 20 s Paketmitschnitt der iSCSI-Anmeldungen (pktmon) |
 | `-ReportPath` / `-JsonPath` | Bericht als HTML / JSON speichern |

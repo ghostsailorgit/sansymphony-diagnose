@@ -33,7 +33,7 @@ Die Prüfungen sind aus echten Einsätzen entstanden – etwa Spiegelkarten im s
 
 ## Schnellstart
 
-1. Unter [**Releases**](../../releases/latest) die Datei `SsyDiagnose-1.1.0.zip` herunterladen.
+1. Unter [**Releases**](../../releases/latest) die Datei `SsyDiagnose-1.2.0.zip` herunterladen.
 2. Auf einen SANsymphony-Server kopieren und entpacken.
 3. `Start-SsyDiagnose.cmd` doppelklicken (UAC-Abfrage bestätigen).
 4. **Diagnose starten** – fertig. Für aussagekräftige Leistungswerte während typischer Last messen.

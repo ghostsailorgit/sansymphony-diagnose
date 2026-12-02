@@ -2,7 +2,9 @@
 
 Alle nennenswerten Änderungen an diesem Projekt. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [SemVer](https://semver.org/lang/de/).
 
-## [Unreleased] – 1.2.0
+## [1.2.0] – 2026-12-02
+
+Schwerpunkt: Oberfläche und Berichte auf Englisch, Überwachung mit Server-Eye.
 
 ### Neu
 - **Englische Oberfläche und Berichte**: alle Prüfungstexte, Empfehlungen, Zusammenfassung, HTML-Bericht, Messwerte, Bestand, Konsolenausgabe, CSV und die Oberfläche gibt es auf Deutsch und Englisch. Standard ist die Windows-Sprache (deutsches Windows → Deutsch, sonst Englisch); umschaltbar mit `-Language de|en`, in der Konfigurationsdatei mit `"Sprache": "en"` (oder `"Language"`) und in der Oberfläche über die Sprachauswahl rechts in der Werkzeugleiste.
@@ -82,5 +84,6 @@ Erste öffentliche Version.
 - Konsolenmodus (`-NoGui`) für geplante Aufgaben
 - Demo-Modus (`-Demo`) mit erfundenen Daten für Schulungen und Vorführungen
 
+[1.2.0]: ../../releases/tag/v1.2.0
 [1.1.0]: ../../releases/tag/v1.1.0
 [1.0.0]: ../../releases/tag/v1.0.0

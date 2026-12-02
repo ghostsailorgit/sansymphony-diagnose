@@ -495,7 +495,8 @@ Describe 'Kommandozeile' {
         $h | Should -Match 'data-st=.Warnung.'
         $h | Should -Match '<script>function f\(\)'
         $h | Should -Match '<th title="Punkte, die das Beheben[^"]*">Punkte</th>'
-        $h | Should -Match "<td>Warnung</td><td>\+\d+"
+        $h | Should -Match "<td>Kritisch</td><td>\+20</td>"
+        $h | Should -Match "<td>Warnung</td><td>0 \(Obergrenze\)</td>" -Because 'Demo hat 20 Warnungs-Pruefungen, Abzug hoechstens 45'
         (Get-Content $json -Raw -Encoding UTF8 | ConvertFrom-Json).Checks[0].PSObject.Properties.Name | Should -Contain 'Points'
     }
     It 'endet ohne SANsymphony mit Exit-Code 3' {

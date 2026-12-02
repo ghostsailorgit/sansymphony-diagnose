@@ -217,7 +217,7 @@ Describe 'Hyperkonvergent (HCI): Server als eigene Hosts' {
     It 'erkennt die Server als Hosts statt "Keine Hosts registriert"' {
         $c = & $script:HFind 'Host-Pfade' 'Hosts' $null
         $c.Status | Should -Be 'OK'
-        $c.Result | Should -Match 'hyperkonvergent: SDS-A, SDS-B'
+        $c.Result | Should -Match '\(hyperkonvergent\): SDS-A, SDS-B'
     }
     # "2 von 2": je Server-Initiator ein Frontend-Pfad zu jedem Server; die Spiegel-LUN (Typ Mirror) darf nicht als 3. Pfad zählen
     It 'bewertet die Pfade je Server und vDisk (Port-Verbindungen in beiden Schreibrichtungen)' {

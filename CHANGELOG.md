@@ -42,6 +42,12 @@ Schwerpunkt: keine stillen Lücken mehr – was nicht geprüft werden konnte, wi
   - Monitor „Connection State … Microsoft iSCSI Initiator: Not-connected“ wird zum Hinweis, wenn der Initiator nicht gebraucht wird (keine Port-Verbindungen des Initiators, keine Replikation; sonst steht der Grund in den Details) – stand bisher als wichtigste Maßnahme ganz oben.
   - „Je Server nur ein aktiver Pfad“ wird einmal je Host gemeldet statt je vDisk (vorher 20 gleichlautende Hinweise bei 4 Hosts × 5 vDisks).
   - Pool-Kapazität berücksichtigt den DataCore-Monitor „Available space“ des Pools (mit dem beim Kunden eingestellten Schwellwert); vorher stand „OK“ neben einer Monitor-Warnung zum selben Pool. Der Monitor wird nicht mehr doppelt gemeldet.
+- Aus dem Feldtest auf einem hyperkonvergenten iSCSI-Cluster (10.0 PSP 20):
+  - DataCore-Monitor „Link down“ an einem **Port ohne Rolle** (weder Frontend noch Mirror, wird nicht genutzt) ist ein Hinweis statt kritisch – eine ungesteckte, ungenutzte 1-GbE-Karte machte den ganzen Cluster rot. Port-Monitore heißen „Port-Status“ statt „State“; bei genutzten Ports nennt die Empfehlung die Rolle und was zu prüfen ist. Wer einen solchen Befund bereits akzeptiert hat, muss die Ausnahme auf „Port-Status“ umstellen.
+  - **Hyperkonvergenter Betrieb**: Werden die vDisks an die DataCore-Server selbst ausgeliefert (keine registrierten Hosts), werden deren Pfade wie Host-Pfade je vDisk bewertet („<Server> (als Host)“) statt „Keine Hosts registriert“ zu melden. Spiegel-LUNs zählen nicht als Host-Pfade.
+  - „Spiegelpfade zwischen Servern“ zählte auch die Frontend-Verbindungen, über die sich die Server im HCI-Betrieb gegenseitig als Host anmelden (8 statt 4). Gezählt werden nur Verbindungen, deren Ziel-Port die Rolle Mirror hat.
+  - Port-Verbindungen werden in beiden Schreibrichtungen erkannt („Ziel to Initiator“ und „Initiator to Ziel“) – sonst galten Host-Pfade als nicht verbunden.
+  - Ping-Laufzeiten unter 1 ms erscheinen als „< 1 ms“ statt „0 ms“.
 
 ## [1.0.0] – 2026-11-27
 

@@ -673,7 +673,13 @@ function Test-SsyFabric {
             if ($sides.Count -ne 2) { continue }
             $a = Get-SsyServerFromCaption $sides[0]; $b = Get-SsyServerFromCaption $sides[1]
             if (-not $a -or -not $b -or $a -eq $b -or $script:OwnNames -notcontains $a -or $script:OwnNames -notcontains $b) { continue }
-            $k = (@($a, $b) | Sort-Object) -join ' <-> '
+            # Nur Spiegelpfade zählen: Im HCI-Betrieb melden sich die Server auch als Host an den Frontend-Ports des Partners an
+            # (Feldtest iSCSI-HCI: 4 Spiegel- + 4 Frontend-Verbindungen wurden als "8 Spiegelpfade" gezählt). Maßgeblich ist die Rolle
+            # der Zielseite (nicht des Initiators - der Microsoft-iSCSI-Initiator trägt selbst die Rolle Mirror). Unbekannte Ports: mitzählen.
+            $tgt = @(foreach ($sd in $sides) { $script:Ports | Where-Object { "$($_.ExtendedCaption)" -eq $sd -and "$($_.PortMode)" -ne 'Initiator' } | Select-Object -First 1 })
+            $roles = @($tgt | Where-Object { $_.ServerPortProperties } | ForEach-Object { "$($_.ServerPortProperties.Role)" })
+            if ($roles.Count -and -not @($roles | Where-Object { $_ -match 'Mirror' }).Count) { continue }
+            $k =(@($a, $b) | Sort-Object) -join ' <-> '
             if (-not $pairs[$k]) { $pairs[$k] = @() }
             $pairs[$k] += [pscustomobject]@{ Caption = "$($pc.Caption)"; Connected = [bool]$pc.Connected }
         }
@@ -697,6 +703,46 @@ function Test-SsyFabric {
     }
 }
 
+# Port-Verbindungen sind je nach Richtung des Sitzungsaufbaus "Ziel to Initiator" oder "Initiator to Ziel" benannt
+# (Feldtest iSCSI-HCI: beide Schreibweisen in derselben Gruppe) - deshalb beide Richtungen nachschlagen.
+function Get-SsyPortConn([hashtable]$Connected, [string]$PortA, [string]$PortB) {
+    $pc = $Connected["$PortA to $PortB"]; if (-not $pc) { $pc = $Connected["$PortB to $PortA"] }; $pc
+}
+# Pfade eines Hosts (oder eines DataCore-Servers, der vDisks selbst nutzt) je vDisk bewerten. Liefert die Pfadzeilen.
+function Test-SsyVdiskPaths([string]$HostName, [string[]]$PortNames, $Vlun, [hashtable]$Connected) {
+    $myVl = @($Vlun | Where-Object { $PortNames -contains (("$($_.Caption)" -split ' \| ')[0]) })
+    $paths = @(foreach ($vl in $myVl) {
+        $parts = "$($vl.Caption)" -split ' \| '
+        $ld = $script:LDisks | Where-Object { "$($_.Id)" -eq "$($vl.LogicalDiskId)" } | Select-Object -First 1
+        $vd = if ($ld) { $script:VDisks | Where-Object { "$($_.Id)" -eq "$($ld.VirtualDiskId)" } | Select-Object -First 1 }
+        $pc = Get-SsyPortConn $Connected $parts[1] $parts[0]
+        $ips = ''
+        if ($pc) { $ips = (@(foreach ($d in @($pc.PortADescriptor, $pc.PortBDescriptor)) { if ($d) { foreach ($cc in $d.Connections) { "$(Get-SsyCleanIp $cc.InitiatorIpAddress)->$(Get-SsyCleanIp $cc.TargetIpAddress)" } } }) -join ', ') }
+        [pscustomobject]@{ Host = $HostName; vDisk = $(if ($vd) { $vd.Caption } else { '?' }); Initiator = $parts[0]; Ziel = $parts[1]; Server = (Get-SsyServerFromCaption $parts[1]); LUN = "$($vl.Lun)"
+            Aktiv = [bool]$pc; Freigegeben = $vl.Enabled; Verbindung = $ips; Zugriff = "$($vl.Access)" }
+    })
+    $singlePath = @()   # vDisks mit nur einem aktiven Pfad je Server - einmal je Host melden, nicht je vDisk
+    foreach ($g in $paths | Group-Object vDisk) {
+        $tot = $g.Count; $act = @($g.Group | Where-Object { $_.Aktiv -and $_.Freigegeben }).Count
+        $srvAct = @($g.Group | Where-Object { $_.Aktiv -and $_.Freigegeben } | ForEach-Object { $_.Server } | Sort-Object -Unique)
+        $srvAll = @($g.Group | ForEach-Object { $_.Server } | Sort-Object -Unique)
+        $o = "$HostName / $($g.Name)"
+        if ($act -eq 0) { Add-SsyCheck 'Host-Pfade' 'Aktive Pfade je vDisk' $o 'Kritisch' "0 von $tot Pfaden aktiv" 'Host erreicht die vDisk nicht: iSCSI-Sessions, Netz und Mapping prüfen' }
+        elseif ($act -lt $tot) {
+            $down = @($g.Group | Where-Object { -not ($_.Aktiv -and $_.Freigegeben) } | ForEach-Object { $_.Ziel })
+            Add-SsyCheck 'Host-Pfade' 'Aktive Pfade je vDisk' $o 'Warnung' "$act von $tot Pfaden aktiv; ohne Verbindung: $($down -join ', ')" 'Fehlende iSCSI-Sessions herstellen (Netz, Subnetze, VMkernel-Ports/Initiator-IPs, Discovery, Rescan)'
+        } else { Add-SsyCheck 'Host-Pfade' 'Aktive Pfade je vDisk' $o 'OK' "$act von $tot Pfaden aktiv" }
+        if ($srvAll.Count -ge 2 -and $srvAct.Count -lt 2) { Add-SsyCheck 'Verfügbarkeit' 'Host erreicht beide Spiegelseiten' $o 'Warnung' "Aktive Pfade nur zu: $($srvAct -join ', ')" 'Fällt dieser Server aus, verliert der Host die vDisk - Pfade zum zweiten Server herstellen' }
+        elseif ($srvAll.Count -ge 2 -and $act -lt 4 -and $act -eq $srvAct.Count) { $singlePath += "$($g.Name)" }
+    }
+    if ($singlePath.Count) {
+        $all = @($paths | ForEach-Object { $_.vDisk } | Sort-Object -Unique).Count
+        $which = if ($singlePath.Count -eq $all) { "alle $all vDisks" } else { "$($singlePath.Count) von $all vDisks: $($singlePath -join ', ')" }
+        Add-SsyCheck 'Host-Pfade' 'Pfade je Server' $HostName 'Info' "Je Server nur ein aktiver Pfad ($which)" 'Fällt der eine Port/die Karte/der Switch-Pfad zu einem Server aus, läuft der Host nur noch über den Spiegelpartner - ein zweiter Pfad je Server erhöht die Ausfallsicherheit'
+    }
+    Add-SsyInventory "Host-Pfade: $HostName" $paths
+    , $paths
+}
 function Test-SsyHostPaths {
     Invoke-SsyStep 'Host-Pfade' 'Hosts' {
         $clients = Get-SsyData 'Host-Pfade' 'Hosts (Get-DcsClient)' { Get-DcsClient }
@@ -710,43 +756,11 @@ function Test-SsyHostPaths {
             if ($c.InMaintenanceMode) { Add-SsyCheck 'Host-Pfade' 'Host im Wartungsmodus' $obj 'Info' 'Host ist im Wartungsmodus' '' }
             if ((Test-SsyProp $c 'MpioCapable') -and -not $c.MpioCapable) { Add-SsyCheck 'Host-Pfade' 'Multipathing' $obj 'Warnung' 'Host ist nicht als MPIO-fähig markiert' 'MPIO auf dem Host aktivieren und Host-Eigenschaft in DataCore setzen' }
             if ($c.PSObject.Properties['AluaSupport'] -and -not $c.AluaSupport) { Add-SsyCheck 'Host-Pfade' 'ALUA' $obj 'Info' 'ALUA nicht aktiv' 'Für bevorzugte Pfade ALUA aktivieren (Host-Typ passend wählen)' }
-            # Pfade je vDisk
-            $hostPorts = @($script:Ports | Where-Object { "$($_.HostId)" -eq "$($c.Id)" })
-            $hpNames = @($hostPorts | ForEach-Object { $_.ExtendedCaption })
-            $myVl = @($vlun | Where-Object { $hpNames -contains (("$($_.Caption)" -split ' \| ')[0]) })
-            $paths = foreach ($vl in $myVl) {
-                $parts = "$($vl.Caption)" -split ' \| '
-                $ld = $script:LDisks | Where-Object { "$($_.Id)" -eq "$($vl.LogicalDiskId)" } | Select-Object -First 1
-                $vd = if ($ld) { $script:VDisks | Where-Object { "$($_.Id)" -eq "$($ld.VirtualDiskId)" } | Select-Object -First 1 }
-                $key = "$($parts[1]) to $($parts[0])"
-                $pc = $connected[$key]
-                $ips = ''
-                if ($pc) { $ips = (@(foreach ($d in @($pc.PortADescriptor, $pc.PortBDescriptor)) { if ($d) { foreach ($cc in $d.Connections) { "$(Get-SsyCleanIp $cc.InitiatorIpAddress)->$(Get-SsyCleanIp $cc.TargetIpAddress)" } } }) -join ', ') }
-                [pscustomobject]@{ Host = $c.Caption; vDisk = $(if ($vd) { $vd.Caption } else { '?' }); Initiator = $parts[0]; Ziel = $parts[1]; Server = (Get-SsyServerFromCaption $parts[1]); LUN = "$($vl.Lun)"
-                    Aktiv = [bool]$pc; Freigegeben = $vl.Enabled; Verbindung = $ips; Zugriff = "$($vl.Access)" }
-            }
-            $singlePath = @()   # vDisks mit nur einem aktiven Pfad je Server - einmal je Host melden, nicht je vDisk
-            foreach ($g in @($paths) | Group-Object vDisk) {
-                $tot = $g.Count; $act = @($g.Group | Where-Object { $_.Aktiv -and $_.Freigegeben }).Count
-                $srvAct = @($g.Group | Where-Object { $_.Aktiv -and $_.Freigegeben } | ForEach-Object { $_.Server } | Sort-Object -Unique)
-                $srvAll = @($g.Group | ForEach-Object { $_.Server } | Sort-Object -Unique)
-                $o = "$($c.Caption) / $($g.Name)"
-                if ($act -eq 0) { Add-SsyCheck 'Host-Pfade' 'Aktive Pfade je vDisk' $o 'Kritisch' "0 von $tot Pfaden aktiv" 'Host erreicht die vDisk nicht: iSCSI-Sessions, Netz und Mapping prüfen' }
-                elseif ($act -lt $tot) {
-                    $down = @($g.Group | Where-Object { -not ($_.Aktiv -and $_.Freigegeben) } | ForEach-Object { $_.Ziel })
-                    Add-SsyCheck 'Host-Pfade' 'Aktive Pfade je vDisk' $o 'Warnung' "$act von $tot Pfaden aktiv; ohne Verbindung: $($down -join ', ')" 'Fehlende iSCSI-Sessions herstellen (Netz, Subnetze, VMkernel-Ports/Initiator-IPs, Discovery, Rescan)'
-                } else { Add-SsyCheck 'Host-Pfade' 'Aktive Pfade je vDisk' $o 'OK' "$act von $tot Pfaden aktiv" }
-                if ($srvAll.Count -ge 2 -and $srvAct.Count -lt 2) { Add-SsyCheck 'Verfügbarkeit' 'Host erreicht beide Spiegelseiten' $o 'Warnung' "Aktive Pfade nur zu: $($srvAct -join ', ')" 'Fällt dieser Server aus, verliert der Host die vDisk - Pfade zum zweiten Server herstellen' }
-                elseif ($srvAll.Count -ge 2 -and $act -lt 4 -and $act -eq $srvAct.Count) { $singlePath += "$($g.Name)" }
-            }
-            if ($singlePath.Count) {
-                $all = @($paths | ForEach-Object { $_.vDisk } | Sort-Object -Unique).Count
-                $which = if ($singlePath.Count -eq $all) { "alle $all vDisks" } else { "$($singlePath.Count) von $all vDisks: $($singlePath -join ', ')" }
-                Add-SsyCheck 'Host-Pfade' 'Pfade je Server' $c.Caption 'Info' "Je Server nur ein aktiver Pfad ($which)" 'Fällt der eine Port/die Karte/der Switch-Pfad zu einem Server aus, läuft der Host nur noch über den Spiegelpartner - ein zweiter Pfad je Server erhöht die Ausfallsicherheit'
-            }
+            $hpNames = @($script:Ports | Where-Object { "$($_.HostId)" -eq "$($c.Id)" } | ForEach-Object { $_.ExtendedCaption })
+            $paths = Test-SsyVdiskPaths $c.Caption $hpNames $vlun $connected
             # Initiator-IPs des Hosts
             $hostIps = @(); $cross = @()
-            foreach ($pc in $script:PortConns | Where-Object { $hpNames -contains (("$($_.Caption)" -split ' to ')[-1]) -and $_.Connected }) {
+            foreach ($pc in $script:PortConns | Where-Object { $_.Connected -and @("$($_.Caption)" -split ' to ' | Where-Object { $hpNames -contains $_ }).Count }) {
                 foreach ($d in @($pc.PortADescriptor, $pc.PortBDescriptor)) {
                     if (-not $d) { continue }
                     foreach ($cc in $d.Connections) {
@@ -761,10 +775,22 @@ function Test-SsyHostPaths {
             if ($hostIps.Count -eq 1 -and @($paths).Count -ge 2) { Add-SsyCheck 'Host-Pfade' 'Initiator-IPs des Hosts' $c.Caption 'Warnung' "Alle Sessions kommen von einer einzigen IP ($($hostIps[0]))" 'Zweiten iSCSI-Netzwerkport (z. B. VMkernel) im zweiten Netz anlegen, damit ein NIC-/Switch-Ausfall nicht alle Pfade trifft' }
             elseif ($hostIps.Count -ge 2) { Add-SsyCheck 'Host-Pfade' 'Initiator-IPs des Hosts' $c.Caption 'OK' ($hostIps -join ', ') }
             if ($cross) { Add-SsyCheck 'Host-Pfade' 'Sessions im passenden Subnetz' $c.Caption 'Warnung' "Sessions über Kreuz (Quelle nicht im Subnetz des Ziels): $($cross -join ', ')" 'Host-seitig jedem Netz einen eigenen iSCSI-Port mit passender Netzmaske geben' }
-            Add-SsyInventory "Host-Pfade: $($c.Caption)" $paths
         }
         Add-SsyInventory 'Hosts' @($clients | ForEach-Object { [pscustomobject]@{ Host = $_.ExtendedCaption; Typ = "$($_.Type)"; Version = "$($_.Description)"; Status = "$($_.State)"; MPIO = $_.MpioCapable; ALUA = $_.AluaSupport; Pfadrichtlinie = "$($_.PathPolicy)" } })
-        if (-not $clients.Count) { Add-SsyCheck 'Host-Pfade' 'Hosts' $script:Group.Caption 'Info' 'Keine Hosts registriert' '' }
+        # Hyperkonvergent (HCI): vDisks werden an die DataCore-Server selbst ausgeliefert - der Initiator-Port gehört dem Server, nicht einem Host.
+        # Diese Pfade wie Host-Pfade bewerten (Feldtest iSCSI-HCI: ohne registrierte Hosts lief die Pfadprüfung sonst ins Leere).
+        # Spiegelpfade (VLU-Typ Mirror) sind oben bereits ausgefiltert.
+        $hci = @()
+        foreach ($s in $script:OwnServers) {
+            $spNames = @($script:Ports | Where-Object { "$($_.HostId)" -eq "$($s.Id)" } | ForEach-Object { $_.ExtendedCaption })
+            if (-not @($vlun | Where-Object { $spNames -contains (("$($_.Caption)" -split ' \| ')[0]) }).Count) { continue }
+            $hci += $s.Caption
+            $null = Test-SsyVdiskPaths "$($s.Caption) (als Host)" $spNames $vlun $connected
+        }
+        if (-not $clients.Count) {
+            if ($hci.Count) { Add-SsyCheck 'Host-Pfade' 'Hosts' $script:Group.Caption 'OK' "Keine externen Hosts - vDisks werden an die DataCore-Server selbst ausgeliefert (hyperkonvergent): $($hci -join ', ')" }
+            else { Add-SsyCheck 'Host-Pfade' 'Hosts' $script:Group.Caption 'Info' 'Keine Hosts registriert' '' }
+        }
     }
 }
 #endregion
@@ -847,8 +873,19 @@ function Test-SsyMonitorsAlerts {
                 Add-SsyCheck 'Monitore & Alarme' $mo.Caption $mo.ExtendedCaption 'Info' "$($mo.MessageText) (seit $($mo.TimeStamp)) - der Microsoft-iSCSI-Initiator wird hier nicht genutzt (keine Spiegel-/Replikationspfade über iSCSI)" 'Erwartbar, kein Handlungsbedarf - wird der Initiator später für Spiegel oder Replikation gebraucht, muss er verbunden sein'
                 continue
             }
+            # Monitor eines Server-Ports? (z. B. "State of Server iSCSI Port Server iSCSI Port 13 on SRV2") - längste passende Port-Bezeichnung
+            $port = $script:Ports | Where-Object { $_.ExtendedCaption -and "$($mo.ExtendedCaption)".EndsWith(" $($_.ExtendedCaption)") } | Sort-Object { "$($_.ExtendedCaption)".Length } -Descending | Select-Object -First 1
+            $chk = if ($port -and "$($mo.Caption)" -eq 'State') { 'Port-Status' } else { $mo.Caption }
+            $role = if ($port -and $port.ServerPortProperties) { "$($port.ServerPortProperties.Role)" } else { '' }
+            # Port ohne Rolle (weder Frontend noch Mirror) trägt keinen Verkehr - "Link down" dort ist kein Verfügbarkeitsrisiko (Feldtest iSCSI-HCI:
+            # ungenutzte 1-GbE-Karte ohne Kabel machte den ganzen Cluster rot)
+            if ($port -and $role -eq 'None' -and "$($port.PortMode)" -ne 'Initiator') {
+                Add-SsyCheck 'Monitore & Alarme' $chk $mo.ExtendedCaption 'Info' "$($mo.MessageText) (seit $($mo.TimeStamp)) - Port ohne Rolle, wird von DataCore nicht genutzt" 'Kein Einfluss auf Spiegel oder Hosts. Bleibt der Port dauerhaft ungenutzt, in der DataCore-Konsole deaktivieren; soll er genutzt werden, Kabel/Switch-Port prüfen und Rolle zuweisen'
+                continue
+            }
+            $rec = if ($port -and $role -match 'Frontend|Mirror') { "Port wird als $role genutzt - Kabel, Switch-Port, NIC/HBA und Port-Status in der DataCore-Konsole prüfen" } else { 'Siehe DataCore-Konsole, Bereich Monitore' }
             $det = if ("$($mo.ExtendedCaption)" -match 'Microsoft iSCSI Initiator') { "Initiator gilt als genutzt: $($why -join '; ')" } else { '' }
-            Add-SsyCheck 'Monitore & Alarme' $mo.Caption $mo.ExtendedCaption $st "$($mo.MessageText) (seit $($mo.TimeStamp))" 'Siehe DataCore-Konsole, Bereich Monitore' $det
+            Add-SsyCheck 'Monitore & Alarme' $chk $mo.ExtendedCaption $st "$($mo.MessageText) (seit $($mo.TimeStamp))" $rec $det
         }
         $covered = @($mons | Where-Object { "$($_.State)" -notin 'Healthy', 'Undefined' -and $script:CoveredMonitors.ContainsKey("$($_.ExtendedCaption)") }).Count
         Add-SsyCheck 'Monitore & Alarme' 'DataCore-Monitore' $script:Group.Caption 'OK' "$(@($mons | Where-Object { "$($_.State)" -eq 'Healthy' }).Count) gesund, $($bad.Count) auffällig$(if ($covered) { ", $covered weitere bei der zugehörigen Prüfung bewertet (z. B. Pool-Kapazität)" })"
@@ -1050,6 +1087,8 @@ function ConvertFrom-SsyPingOutput([string[]]$Lines, [int]$Count) {
         FragmentNeeded = [bool](@($Lines | Where-Object { $_ -match 'fragment' -or $_ -cmatch '\bDF\b' }).Count)
     }
 }
+# ping.exe löst nur ganze ms auf, "<1ms" wird als 0 gezählt - im Bericht als "< 1 ms" ausgeben statt "0 ms"
+function Format-SsyPingMs($v) { if ($null -eq $v) { '?' } elseif ($v -lt 1) { '< 1 ms' } else { "$v ms" } }
 function Invoke-SsyPing([string]$Source, [string]$Target, [int]$Count = 10, [int]$Size = 32, [switch]$NoFragment) {
     $a = @('-n', $Count, '-l', $Size, '-w', 1000); if ($NoFragment) { $a += '-f' }; if ($Source) { $a += @('-S', $Source) }
     ConvertFrom-SsyPingOutput -Lines @(& ping.exe @a $Target) -Count $Count
@@ -1163,14 +1202,14 @@ function Test-SsyNetwork {
             $rtt = $null; try { $rtt = Measure-SsyTcpRtt -Source $pr.Lokal -Target $pr.Gegenstelle } catch { Write-SsyLog "TCP-Laufzeitmessung $obj fehlgeschlagen: $($_.Exception.Message)" }
             $icmpBlocked = ($r.Replies -eq 0 -and $rtt)
             if ($icmpBlocked) { Add-SsyCheck 'Spiegelstrecke' 'Erreichbarkeit/Paketverlust' $obj 'Info' 'Ping wird nicht beantwortet, iSCSI-Port 3260 ist aber erreichbar - ICMP vermutlich gefiltert' 'Für Paketverlust- und MTU-Prüfung ICMP auf den Spiegelnetzen zulassen' }
-            elseif ($r.LossPct -gt 0) { Add-SsyCheck 'Spiegelstrecke' 'Erreichbarkeit/Paketverlust' $obj 'Warnung' "$($r.LossPct) % Verlust ($($r.Replies) von 5 Antworten), Ø $($r.AvgMs) ms, max $($r.MaxMs) ms" 'Netzpfad (NIC, vSwitch, Switch) prüfen' }
+            elseif ($r.LossPct -gt 0) { Add-SsyCheck 'Spiegelstrecke' 'Erreichbarkeit/Paketverlust' $obj 'Warnung' "$($r.LossPct) % Verlust ($($r.Replies) von 5 Antworten), Ø $(Format-SsyPingMs $r.AvgMs), max $(Format-SsyPingMs $r.MaxMs)" 'Netzpfad (NIC, vSwitch, Switch) prüfen' }
             if ($rtt) {
-                $txt = "TCP-Verbindungsaufbau Port 3260: Median $($rtt.MedianMs) ms, max $($rtt.MaxMs) ms ($($rtt.Samples) Messungen); Ping Ø $($r.AvgMs) ms"
+                $txt = "TCP-Verbindungsaufbau Port 3260: Median $($rtt.MedianMs) ms, max $($rtt.MaxMs) ms ($($rtt.Samples) Messungen); Ping Ø $(Format-SsyPingMs $r.AvgMs)"
                 $st = if ($rtt.MedianMs -ge $script:T.RttCritMs) { 'Kritisch' } elseif ($rtt.MedianMs -ge $script:T.RttWarnMs) { 'Warnung' } else { 'OK' }
                 Add-SsyCheck 'Spiegelstrecke' 'Netzlaufzeit' $obj $st $txt $(if ($st -ne 'OK') { "Jeder Host-Schreibvorgang wartet mindestens eine Runde über diese Strecke - für synchrone Spiegelung sollte sie deutlich unter $($script:T.RttWarnMs) ms liegen (NIC-Typ, vSwitch/Switch, CPU-Last, Energiesparen prüfen)" })
             } elseif ($r.LossPct -lt 100) {
                 $st = if ($r.AvgMs -ge $script:T.PingWarnMs) { 'Warnung' } else { 'OK' }
-                Add-SsyCheck 'Spiegelstrecke' 'Netzlaufzeit' $obj $st "Ping Ø $($r.AvgMs) ms, max $($r.MaxMs) ms (nur ms-Auflösung; TCP-Messung auf Port 3260 nicht möglich)" $(if ($st -ne 'OK') { 'Für synchrone Spiegelung sollte die Laufzeit deutlich unter 1 ms liegen' } else { 'Werte unter 1 ms sind per Ping nicht unterscheidbar' })
+                Add-SsyCheck 'Spiegelstrecke' 'Netzlaufzeit' $obj $st "Ping Ø $(Format-SsyPingMs $r.AvgMs), max $(Format-SsyPingMs $r.MaxMs) (nur ms-Auflösung; TCP-Messung auf Port 3260 nicht möglich)" $(if ($st -ne 'OK') { 'Für synchrone Spiegelung sollte die Laufzeit deutlich unter 1 ms liegen' } else { 'Werte unter 1 ms sind per Ping nicht unterscheidbar' })
             }
             $n = $ok | Where-Object { $_.IP -eq $pr.Lokal } | Select-Object -First 1; $mtu = if ($n) { $n.Mtu } else { 1500 }
             if ($icmpBlocked -or $r.Replies -eq 0) { Add-SsyCheck 'Spiegelstrecke' 'MTU Ende-zu-Ende' $obj 'Info' "Nicht prüfbar - keine Ping-Antworten (MTU $mtu)" 'MTU auf NIC, vSwitch, Switch und Gegenseite manuell abgleichen'; continue }
@@ -1617,7 +1656,7 @@ function New-SsyDemoResult([string]$ToolVersion = '') {
         @('Netzwerk', 'Energiesparen der Karte', 'FE1 (SDS-A-FE1, 10.20.1.11/24)', 'Warnung', 'Windows darf die Karte zum Energiesparen abschalten', 'In den Karteneigenschaften die Energiesparoption deaktivieren'),
         @('Netzwerk', 'DataCore-Verwaltungsport 3793', 'SDS-B', 'OK', 'sds-b.demo.local (10.10.0.12) erreichbar', ''),
         @('Spiegelstrecke', 'Pfadtrennung Spiegel-Sessions', 'SDS-A', 'Warnung', 'Alle ausgehenden Spiegel-Sessions (10.30.1.12, 10.30.2.12) nutzen dieselbe Quell-IP 10.30.1.11 - die zweite Spiegelkarte sendet nicht', 'Spiegelnetze in getrennte Subnetze legen, damit jeder Spiegelpfad seine eigene Karte nutzt'),
-        @('Spiegelstrecke', 'Netzlaufzeit', '10.30.1.11 -> 10.30.1.12', 'OK', 'TCP-Verbindungsaufbau Port 3260: Median 0.21 ms, max 0.48 ms (10 Messungen); Ping Ø 0 ms', ''),
+        @('Spiegelstrecke', 'Netzlaufzeit', '10.30.1.11 -> 10.30.1.12', 'OK', 'TCP-Verbindungsaufbau Port 3260: Median 0.21 ms, max 0.48 ms (10 Messungen); Ping Ø < 1 ms', ''),
         @('Spiegelstrecke', 'MTU Ende-zu-Ende', '10.30.1.11 -> 10.30.1.12', 'OK', 'MTU 9000 durchgängig', ''),
         @('Spiegelstrecke', 'Fehlschlagende Anmeldeversuche', '10.20.1.12 -> 10.20.2.11 (FE2)', 'Warnung', 'Initiator 10.20.1.12 versucht sich anzumelden, liegt aber nicht im Subnetz der Zielkarte', 'Auf der Initiator-Seite einen Netzwerkport im passenden Subnetz verwenden (z. B. ESXi: VMkernel-Port mit /24 im Zielnetz)'),
         @('Leistung', 'Antwortzeit für Hosts', 'SDS-A', 'Warnung', '14.8 ms bei 412 IOPS / 51.5 MB/s', 'Wahrscheinliche Ursache: Spiegelziel SDS-B braucht 9.6 ms pro Spiegel-Schreibvorgang'),

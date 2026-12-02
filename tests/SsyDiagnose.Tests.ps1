@@ -59,6 +59,12 @@ Describe 'Ping-Auswertung (sprachunabhängig)' {
         $r.LossPct | Should -Be $Loss
         $r.MaxMs | Should -Be $Max
     }
+    It 'zeigt Laufzeiten unter 1 ms als "< 1 ms" statt "0 ms"' {
+        Format-SsyPingMs 0 | Should -Be '< 1 ms'
+        Format-SsyPingMs 0.4 | Should -Be '< 1 ms'
+        Format-SsyPingMs 3 | Should -Be '3 ms'
+        Format-SsyPingMs $null | Should -Be '?'
+    }
     It 'erkennt "Fragmentierung nötig" (MTU)' {
         (ConvertFrom-SsyPingOutput -Lines @('Paket müsste fragmentiert werden, DF-Flag ist jedoch gesetzt.') -Count 1).FragmentNeeded | Should -BeTrue
         (ConvertFrom-SsyPingOutput -Lines @('Packet needs to be fragmented but DF set.') -Count 1).FragmentNeeded | Should -BeTrue
@@ -199,6 +205,52 @@ Describe 'Vollständiger Lauf gegen nachgebildetes DataCore' {
         $d.QueueLen | Should -BeLessThan 1
         $d.QueueCounterRaw | Should -Be 9000
         @(& $script:Find 'Leistung' 'Disk-Warteschlange' $null) | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Hyperkonvergent (HCI): Server als eigene Hosts' {
+    BeforeAll {
+        Initialize-SsyFakeDataCore -Hci
+        $script:HRes = & $script:Core { Invoke-SsyDiagnosis -Seconds 1 -ToolVersion 'test' }
+        $script:HFind = { param($cat, $check, $obj) $script:HRes.Checks | Where-Object { $_.Category -eq $cat -and $_.Check -eq $check -and ($null -eq $obj -or $_.Object -eq $obj) } }
+    }
+    It 'erkennt die Server als Hosts statt "Keine Hosts registriert"' {
+        $c = & $script:HFind 'Host-Pfade' 'Hosts' $null
+        $c.Status | Should -Be 'OK'
+        $c.Result | Should -Match 'hyperkonvergent: SDS-A, SDS-B'
+    }
+    # "2 von 2": je Server-Initiator ein Frontend-Pfad zu jedem Server; die Spiegel-LUN (Typ Mirror) darf nicht als 3. Pfad zählen
+    It 'bewertet die Pfade je Server und vDisk (Port-Verbindungen in beiden Schreibrichtungen)' {
+        foreach ($o in 'SDS-A (als Host) / VD-1', 'SDS-A (als Host) / VD-2', 'SDS-B (als Host) / VD-1') {
+            $c = & $script:HFind 'Host-Pfade' 'Aktive Pfade je vDisk' $o
+            $c.Status | Should -Be 'OK' -Because $o
+            $c.Result | Should -Be '2 von 2 Pfaden aktiv'
+        }
+        @(& $script:HFind 'Verfügbarkeit' 'Host erreicht beide Spiegelseiten' $null) | Should -BeNullOrEmpty
+    }
+    It 'zählt Frontend-Verbindungen zwischen den Servern nicht als Spiegelpfade' {
+        $c = & $script:HFind 'Spiegelstrecke' 'Spiegelpfade zwischen Servern' 'SDS-A <-> SDS-B'
+        $c.Status | Should -Be 'Warnung'
+        $c.Result | Should -Match 'Nur ein Spiegelpfad verbunden: MR1 on SDS-A to MR1 on SDS-B'
+    }
+    It 'stuft "Link down" an einem Port ohne Rolle als Hinweis ein' {
+        $c = & $script:HFind 'Monitore & Alarme' 'Port-Status' 'State of Server iSCSI Port Server iSCSI Port 13 on SDS-B'
+        $c.Status | Should -Be 'Info'
+        $c.Result | Should -Match 'Port ohne Rolle'
+        @($script:HRes.Checks | Where-Object { $_.Status -eq 'Kritisch' -and $_.Category -eq 'Monitore & Alarme' }) | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Monitor an einem genutzten Port' {
+    BeforeAll {
+        Initialize-SsyFakeDataCore
+        $global:SsyFake.Monitors += New-SsyFake @{ Caption = 'State'; ExtendedCaption = 'State of Server FC Port MR1 on SDS-B'; State = 'Critical'; MessageText = 'Link down'; TimeStamp = (Get-Date).AddHours(-2) }
+        $script:URes = & $script:Core { Invoke-SsyDiagnosis -Seconds 1 -ToolVersion 'test' }
+    }
+    It 'bleibt kritisch und nennt die Rolle des Ports' {
+        $c = $script:URes.Checks | Where-Object { $_.Check -eq 'Port-Status' -and $_.Object -match 'MR1 on SDS-B' }
+        $c.Status | Should -Be 'Kritisch'
+        $c.Recommendation | Should -Match 'als Mirror genutzt'
     }
 }
 

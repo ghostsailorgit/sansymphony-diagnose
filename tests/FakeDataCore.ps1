@@ -14,11 +14,15 @@
       - SDS-B hat keinen Sicherungsordner                    -> Konfigurationssicherung Warnung
       - Microsoft-iSCSI-Initiator nicht verbunden, ungenutzt -> Monitor nur als Hinweis
       - Leistungszähler AverageQueueLength = 9000            -> darf KEINE Warteschlangen-Warnung auslösen
+
+    Variante -Hci (hyperkonvergent, nachgebildet nach einem iSCSI-HCI-Feldtest): keine registrierten Hosts, die vDisks werden an
+    die Microsoft-iSCSI-Initiatoren der Server selbst ausgeliefert (Port-Verbindungen in beiden Schreibrichtungen), zusätzlich
+    Spiegel-LUNs (Typ Mirror) und ein ungenutzter Port ohne Rolle mit DataCore-Monitor "Link down".
 #>
 
 function global:New-SsyFake([hashtable]$h) { [pscustomobject]$h }   # global: wird auch aus den Cmdlet-Nachbildungen gerufen
 
-function Initialize-SsyFakeDataCore {
+function Initialize-SsyFakeDataCore([switch]$Hci) {
     $now = Get-Date
     $g = New-SsyFake @{ Caption = 'TEST-GROUP'; Id = 'G1'; OurGroup = $true; OutOfCompliance = $false; LicenseType = 'Standard'; NextExpirationDate = $now.AddDays(200)
         State = 'Present'; DefaultWitness = $null; SmtpSettings = $null; SyslogSettings = $null; TelemetryStatusInfo = $null; Telemetry = 'Disabled' }
@@ -68,6 +72,26 @@ function Initialize-SsyFakeDataCore {
     $mon = @(1..10 | ForEach-Object { New-SsyFake @{ Caption = 'Status'; ExtendedCaption = "Status of Thing $_"; State = 'Healthy'; MessageText = 'OK'; TimeStamp = $now.AddDays(-3) } })
     $mon += New-SsyFake @{ Caption = 'Connection State'; ExtendedCaption = 'Connection State of Server Microsoft iSCSI Initiator Port Microsoft iSCSI Initiator on SDS-A'; State = 'Attention'; MessageText = 'Not-connected'; TimeStamp = $now.AddDays(-20) }
     $mon += New-SsyFake @{ Caption = 'Available space'; ExtendedCaption = 'Available space of Disk Pool Pool1 on SDS-B'; State = 'Attention'; MessageText = 'Available space <= 30%'; TimeStamp = $now.AddDays(-5) }
+    if ($Hci) {
+        $ports = @($ports | Where-Object { $_.ExtendedCaption -notmatch 'esx01|Microsoft iSCSI Initiator' })
+        $ports += & $mkPort 'Microsoft iSCSI Initiator on SDS-A' 'S1' 'iSCSI' 'Initiator' 'Backend, Mirror' $true
+        $ports += & $mkPort 'Microsoft iSCSI Initiator on SDS-B' 'S2' 'iSCSI' 'Initiator' 'Backend, Mirror' $true
+        $ports += & $mkPort 'Server iSCSI Port 13 on SDS-B' 'S2' 'iSCSI' 'Target' 'None' $false
+        $portConns = @(
+            New-SsyFake @{ Caption = 'FE1 on SDS-A to Microsoft iSCSI Initiator on SDS-A'; Connected = $true; PortADescriptor = $null; PortBDescriptor = $null }
+            New-SsyFake @{ Caption = 'Microsoft iSCSI Initiator on SDS-A to FE1 on SDS-B'; Connected = $true; PortADescriptor = $null; PortBDescriptor = $null }
+            New-SsyFake @{ Caption = 'FE1 on SDS-B to Microsoft iSCSI Initiator on SDS-B'; Connected = $true; PortADescriptor = $null; PortBDescriptor = $null }
+            New-SsyFake @{ Caption = 'Microsoft iSCSI Initiator on SDS-B to FE1 on SDS-A'; Connected = $true; PortADescriptor = $null; PortBDescriptor = $null }
+            New-SsyFake @{ Caption = 'MR1 on SDS-A to MR1 on SDS-B'; Connected = $true; PortADescriptor = $null; PortBDescriptor = $null }
+        )
+        $clients = @()
+        $vluns = foreach ($v in $vdisks) { foreach ($i in 'SDS-A', 'SDS-B') { foreach ($t in @(@{ P = 'FE1 on SDS-A'; S = 'S1' }, @{ P = 'FE1 on SDS-B'; S = 'S2' })) {
+                    New-SsyFake @{ Caption = "Microsoft iSCSI Initiator on $i | $($t.P) | LUN $($v.Id[-1])"; Type = 'Client'; LogicalDiskId = "L$($v.Id)$($t.S)"; Enabled = $true; Lun = 0; Access = 'ReadWrite' } } }
+            New-SsyFake @{ Caption = "Microsoft iSCSI Initiator on SDS-A | MR1 on SDS-B | LUN $($v.Id[-1])"; Type = 'Mirror'; LogicalDiskId = "L$($v.Id)S2"; Enabled = $true; Lun = 0; Access = 'ReadWrite' }
+        }
+        $mon = @($mon | Where-Object { $_.ExtendedCaption -notmatch 'Microsoft iSCSI Initiator' })
+        $mon += New-SsyFake @{ Caption = 'State'; ExtendedCaption = 'State of Server iSCSI Port Server iSCSI Port 13 on SDS-B'; State = 'Critical'; MessageText = 'Link down'; TimeStamp = $now.AddDays(-40) }
+    }
     $mirrors = foreach ($v in $vdisks) { New-SsyFake @{ Caption = "from $($v.Caption) on SDS-A to $($v.Caption) on SDS-B"; VirtualDiskId = $v.Id; DataStatus = 'UpToDate'; FirstRecovery = 'NoRecoveryNeeded'; SecondRecovery = 'NoRecoveryNeeded' } }
 
     $global:SsyFake = @{ Group = $g; Servers = @($srv); Pools = @($pools); Members = @($members); PDisks = @($pdisks); VDisks = @($vdisks); LDisks = @($ldisks); Ports = $ports

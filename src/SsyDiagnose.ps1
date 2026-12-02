@@ -1510,19 +1510,24 @@ function Format-SsyScoreBreakdown($B) {
     if (-not $parts.Count) { return 'Punkte: 100 (keine Abzüge)' }
     [void]$sb.AppendLine("Punkte: 100 - $($parts -join ' - ') = $($B.Score)")
     [void]$sb.AppendLine('Abzug je Art von Befund (Prüfung), nicht je Objekt: kritisch 20 (höchstens 60), Warnung 3 (höchstens 45), Hinweis 1 (höchstens 5).')
-    $show = @($B.Items | Where-Object { $_.Gain -gt 0 -or $_.Status -ne 'Info' })
-    if ($show.Count) {
+    # Prüfungen ohne Gewinn (Obergrenze erreicht) je Status in einer Zeile zusammenfassen statt einzeln aufzulisten
+    $show = @($B.Items | Where-Object { $_.Gain -gt 0 })
+    $capped = @(foreach ($st in 'Kritisch', 'Warnung', 'Info') {
+        $z = @($B.Items | Where-Object { $_.Status -eq $st -and $_.Gain -le 0 })
+        if ($z.Count) {
+            $t = $B.Totals | Where-Object Status -eq $st
+            $plural = @{ Kritisch = 'Kritische Befunde'; Warnung = 'Warnungen'; Info = 'Hinweise' }[$st]
+            $limit = [math]::Floor($t.Max / $script:ScoreRules[$st].Points)
+            "  $($plural): $($t.Checks) Prüfungen, aber höchstens $($t.Max) Punkte Abzug - einzelne davon zu beheben bringt erst Punkte, sobald höchstens $limit Prüfungen $($label[$st]) übrig sind ($(@($z | ForEach-Object { $_.Check }) -join ', '))."
+        }
+    })
+    if ($show.Count -or $capped.Count) {
         [void]$sb.AppendLine('Was das Beheben bringt (alle Objekte der Prüfung; per Ausnahmeliste akzeptieren zählt genauso):')
         foreach ($i in $show) {
             $obj = if ($i.Objects -gt 1) { "$($i.Objects) Objekte" } else { '1 Objekt' }
-            $gain = if ($i.Gain -gt 0) { "+$($i.Gain) -> $($i.ScoreAfter) Punkte" } else { "+0 (Obergrenze für $($label[$i.Status]) erreicht)" }
-            [void]$sb.AppendLine("  $gain, Ampel $($i.GradeAfter): [$($i.Status)] $($i.Check) ($obj)")
+            [void]$sb.AppendLine("  +$($i.Gain) -> $($i.ScoreAfter) Punkte, Ampel $($i.GradeAfter): [$($i.Status)] $($i.Check) ($obj)")
         }
-    }
-    $infoT = $B.Totals | Where-Object Status -eq 'Info'
-    $infoZero = @($B.Items | Where-Object { $_.Status -eq 'Info' -and $_.Gain -le 0 })
-    if ($infoZero.Count) {
-        [void]$sb.AppendLine("  Hinweise: $($infoT.Checks) Prüfungen, aber höchstens $($infoT.Max) Punkte Abzug - einzelne Hinweise zu beheben bringt erst Punkte, sobald höchstens $($infoT.Max) Hinweis-Prüfungen übrig sind ($(@($infoZero | ForEach-Object { $_.Check }) -join ', ')).")
+        foreach ($l in $capped) { [void]$sb.AppendLine($l) }
     }
     $sb.ToString().TrimEnd()
 }
@@ -1613,7 +1618,7 @@ function ConvertTo-SsyHtml($Result) {
     'document.querySelectorAll("#bef tr[data-st]").forEach(function(r){t++;var v=s[r.getAttribute("data-st")]&&(!k||r.getAttribute("data-cat")===k)&&(!q||r.textContent.toLowerCase().indexOf(q)>=0);r.style.display=v?"":"none";if(v)n++});' +
     'document.getElementById("fn").textContent=n+" von "+t+" Befunden"}' +
     'function fc(c){document.getElementById("fcat").value=c;document.querySelectorAll("#flt input[type=checkbox]").forEach(function(x){x.checked=true});f();document.getElementById("bef").scrollIntoView()}' +
-    'document.addEventListener("DOMContentLoaded",f);'
+    'document.addEventListener("DOMContentLoaded",f);window.addEventListener("pageshow",f);'
     $tiles = foreach ($t in $a.Categories) { "<div class='tile' data-cat='$(& $enc $t.Category)' onclick='fc(this.getAttribute(&quot;data-cat&quot;))' title='Befunde dieses Bereichs zeigen' style='border-left-color:$($cc[$t.Worst])'><b>$(& $enc $t.Category)</b><br>$($t.Critical) K · $($t.Warnings) W · $($t.Infos) I · $($t.Ok) OK</div>" }
     $catOpts = ($a.Categories | ForEach-Object { "<option value='$(& $enc $_.Category)'>$(& $enc $_.Category)</option>" }) -join ''
     $stBoxes = ('Kritisch', 'Warnung', 'Info', 'OK' | ForEach-Object { "<label><input type='checkbox' value='$_'$(if ($_ -ne 'OK') { ' checked' }) onchange='f()'> $_</label>" }) -join ' '

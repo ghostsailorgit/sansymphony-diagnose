@@ -19,7 +19,7 @@ Schwerpunkt: keine stillen Lücken mehr – was nicht geprüft werden konnte, wi
 - **Spiegelpfade zwischen Servern** aus den DataCore-Port-Verbindungen – für FC und iSCSI, auch offline: kein verbundener Pfad kritisch, nur einer Warnung, getrennte Pfade einzeln. Server-FC-Ports mit Rolle Frontend/Mirror ohne Link werden gemeldet.
 - Windows: **Zeitquelle** (`w32tm`; keine externe Quelle = Warnung, Hypervisor = Hinweis) und **Ballooning/Swapping** bei VMware-VMs.
 - Optionaler **Mindest-PSP** (`MinPsp` in der Konfiguration; standardmäßig aus, keine fest eingebaute Supportliste).
-- **Punkte-Aufschlüsselung** in der Gesamteinschätzung (Oberfläche, HTML, Konsole) und im JSON (`Assessment.ScoreBreakdown`): Rechnung `100 - Abzüge = Punktzahl` je Status und je Prüfung, was das Beheben oder Akzeptieren aller Objekte dieser Prüfung an Punkten bringt und welche Ampel danach gilt – inklusive Hinweis, wenn die Obergrenze (z. B. höchstens 5 Punkte für Hinweise) den Gewinn aufzehrt. Zusätzlich steht der Gewinn bei jedem Befund in der Spalte **Punkte** (Oberfläche, HTML, CSV, JSON-Feld `Points`): z. B. „+20“, „+1 (alle 2 Objekte)“ oder „0 (Obergrenze)“. Ohne Abzüge steht nur „Punkte: 100 (keine Abzüge)“. In der Monitor-Übersicht („DataCore-Monitore“) erscheinen akzeptierte Monitor-Befunde als „1 auffällig (akzeptiert)“ bzw. „(davon n akzeptiert)“.
+- **Punkte-Aufschlüsselung** in der Gesamteinschätzung (Oberfläche, HTML, Konsole) und im JSON (`Assessment.ScoreBreakdown`): Rechnung `100 - Abzüge = Punktzahl` je Status und je Prüfung, was das Beheben oder Akzeptieren aller Objekte dieser Prüfung an Punkten bringt und welche Ampel danach gilt – Prüfungen, bei denen die Obergrenze (z. B. höchstens 45 Punkte für Warnungen) den Gewinn aufzehrt, stehen je Status gesammelt in einer Zeile statt einzeln. Zusätzlich steht der Gewinn bei jedem Befund in der Spalte **Punkte** (Oberfläche, HTML, CSV, JSON-Feld `Points`): z. B. „+20“, „+1 (alle 2 Objekte)“ oder „0 (Obergrenze)“. Ohne Abzüge steht nur „Punkte: 100 (keine Abzüge)“. In der Monitor-Übersicht („DataCore-Monitore“) erscheinen akzeptierte Monitor-Befunde als „1 auffällig (akzeptiert)“ bzw. „(davon n akzeptiert)“.
 - **Gruppenbericht** `-MergeReports a.json,b.json`: führt die Berichte aller Server einer Gruppe zusammen – gruppenweite Befunde einmal (schlechterer Status), serverlokale mit Servernamen.
 
 ### Intern
@@ -36,6 +36,7 @@ Schwerpunkt: keine stillen Lücken mehr – was nicht geprüft werden konnte, wi
 - DataCore-Cmdlets werden nicht mehr gesucht, wenn sie bereits geladen sind.
 
 ### Behoben
+- HTML-Bericht: Nach dem Neuladen stellt der Browser die zuletzt gewählten Filter wieder her, die Tabelle zeigte aber noch die Standardauswahl. Der Filter wird jetzt auch beim Anzeigen der Seite (`pageshow`) angewendet.
 - Falsche Befunde bei gescheiterten Abfragen: „Keine Hosts registriert“, „Kein Pufferordner gesetzt“, „Weder E-Mail- noch Syslog-Benachrichtigung“, „Partnergruppe ohne Replikation“, „Kein Witness“.
 - Lizenz-Compliance, MPIO und „An Host ausgeliefert“ werteten fehlende Eigenschaften als OK bzw. als Befund.
 - Firewall-Prüfung war fast immer grün, weil jede Regel mit Port „Any“ zählte.

@@ -190,7 +190,18 @@ Describe 'Bewertung' {
         $a.ScoreBreakdown[0].Check | Should -Be 'Port-Status' -Because 'größter Gewinn zuerst'
         $a.Summary | Should -Match 'Punkte: 100 - 20 \(1 Prüfung\(en\) kritisch\) - 9 \(3 Prüfung\(en\) mit Warnung\) - 5 \(7 Prüfung\(en\) mit Hinweis, höchstens 5\) = 66'
         $a.Summary | Should -Match '\+20 -> 86 Punkte, Ampel Gelb: \[Kritisch\] Port-Status'
-        $a.Summary | Should -Match 'sobald höchstens 5 Hinweis-Prüfungen übrig sind'
+        $a.Summary | Should -Match 'Hinweise: 7 Prüfungen, aber höchstens 5 Punkte Abzug - .*sobald höchstens 5 Prüfungen mit Hinweis übrig sind \(Hinweis'
+    }
+    It 'fasst Warnungen ohne Gewinn (Obergrenze erreicht) in einer Zeile zusammen statt sie einzeln aufzulisten' {
+        $a = & $script:Core {
+            $script:Checks = New-Object System.Collections.Generic.List[object]; $script:PerfNarrative = ''
+            foreach ($w in 1..20) { Add-SsyCheck 'Betrieb' "Warnung $w" 'o' 'Warnung' 'x' 'y' }
+            Get-SsyAssessment
+        }
+        $a.Score | Should -Be 55
+        $a.Summary | Should -Not -Match 'Obergrenze für'
+        @($a.Summary -split "`r?`n" | Where-Object { $_ -match '^\s+(\+\d+ ->|Warnungen:)' }).Count | Should -Be 1 -Because 'nur die Sammelzeile, keine Einzelzeilen'
+        $a.Summary | Should -Match 'Warnungen: 20 Prüfungen, aber höchstens 45 Punkte Abzug - .*sobald höchstens 15 Prüfungen mit Warnung übrig sind'
     }
     It 'zeigt den Gewinn einzelner Hinweise unterhalb der Obergrenze' {
         $a = & $script:Core {
@@ -503,6 +514,8 @@ Describe 'Kommandozeile' {
         $h | Should -Match '<th title="Punkte, die das Beheben[^"]*">Punkte</th>'
         $h | Should -Match "<td>Kritisch</td><td>\+20</td>"
         $h | Should -Match "<td>Warnung</td><td>0 \(Obergrenze\)</td>" -Because 'Demo hat 20 Warnungs-Pruefungen, Abzug hoechstens 45'
+        $h | Should -Not -Match 'Obergrenze f'
+        $h | Should -Match 'addEventListener\("pageshow",f\)' -Because 'vom Browser wiederhergestellte Filterauswahl muss angewendet werden'
         (Get-Content $json -Raw -Encoding UTF8 | ConvertFrom-Json).Checks[0].PSObject.Properties.Name | Should -Contain 'Points'
     }
     It 'endet ohne SANsymphony mit Exit-Code 3' {

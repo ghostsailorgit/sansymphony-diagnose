@@ -1602,27 +1602,30 @@ function Get-SsyScoreBreakdown($Checks) {
 }
 function Format-SsyScoreBreakdown($B) {
     $sb = New-Object System.Text.StringBuilder
-    $label = @{ Kritisch = 'kritisch'; Warnung = 'mit Warnung'; Info = 'mit Hinweis' }
-    $parts = @(foreach ($t in $B.Totals | Where-Object Checks) { "$($t.Deduction) ($($t.Checks) Prüfung(en) $($label[$t.Status])$(if ($t.Nominal -gt $t.Max) { ", höchstens $($t.Max)" }))" })
-    if (-not $parts.Count) { return 'Punkte: 100 (keine Abzüge)' }
-    [void]$sb.AppendLine("Punkte: 100 - $($parts -join ' - ') = $($B.Score)")
-    [void]$sb.AppendLine('Abzug je Art von Befund (Prüfung), nicht je Objekt: kritisch 20 (höchstens 60), Warnung 3 (höchstens 45), Hinweis 1 (höchstens 5).')
+    $en = ($script:Lang -eq 'en')
+    $label = if ($en) { @{ Kritisch = 'critical'; Warnung = 'with warning'; Info = 'with info' } } else { @{ Kritisch = 'kritisch'; Warnung = 'mit Warnung'; Info = 'mit Hinweis' } }
+    $parts = @(foreach ($t in $B.Totals | Where-Object Checks) { if ($en) { "$($t.Deduction) ($($t.Checks) check(s) $($label[$t.Status])$(if ($t.Nominal -gt $t.Max) { ", at most $($t.Max)" }))" } else { "$($t.Deduction) ($($t.Checks) Prüfung(en) $($label[$t.Status])$(if ($t.Nominal -gt $t.Max) { ", höchstens $($t.Max)" }))" } })
+    if (-not $parts.Count) { return (L 'Punkte: 100 (keine Abzüge)' 'Score: 100 (no deductions)') }
+    [void]$sb.AppendLine("$(L 'Punkte' 'Score'): 100 - $($parts -join ' - ') = $($B.Score)")
+    [void]$sb.AppendLine((L 'Abzug je Art von Befund (Prüfung), nicht je Objekt: kritisch 20 (höchstens 60), Warnung 3 (höchstens 45), Hinweis 1 (höchstens 5).' 'Deduction per type of finding (check), not per object: critical 20 (at most 60), warning 3 (at most 45), info 1 (at most 5).'))
     # Prüfungen ohne Gewinn (Obergrenze erreicht) je Status in einer Zeile zusammenfassen statt einzeln aufzulisten
     $show = @($B.Items | Where-Object { $_.Gain -gt 0 })
     $capped = @(foreach ($st in 'Kritisch', 'Warnung', 'Info') {
         $z = @($B.Items | Where-Object { $_.Status -eq $st -and $_.Gain -le 0 })
         if ($z.Count) {
             $t = $B.Totals | Where-Object Status -eq $st
-            $plural = @{ Kritisch = 'Kritische Befunde'; Warnung = 'Warnungen'; Info = 'Hinweise' }[$st]
+            $plural = if ($en) { @{ Kritisch = 'Critical findings'; Warnung = 'Warnings'; Info = 'Infos' }[$st] } else { @{ Kritisch = 'Kritische Befunde'; Warnung = 'Warnungen'; Info = 'Hinweise' }[$st] }
             $limit = [math]::Floor($t.Max / $script:ScoreRules[$st].Points)
-            "  $($plural): $($t.Checks) Prüfungen, aber höchstens $($t.Max) Punkte Abzug - einzelne davon zu beheben bringt erst Punkte, sobald höchstens $limit Prüfungen $($label[$st]) übrig sind ($(@($z | ForEach-Object { $_.Check }) -join ', '))."
+            $names = @($z | ForEach-Object { Get-SsyLabel $_.Check }) -join ', '
+            if ($en) { "  $($plural): $($t.Checks) checks, but at most $($t.Max) points deducted - fixing single ones only gains points once at most $limit checks $($label[$st]) remain ($names)." }
+            else { "  $($plural): $($t.Checks) Prüfungen, aber höchstens $($t.Max) Punkte Abzug - einzelne davon zu beheben bringt erst Punkte, sobald höchstens $limit Prüfungen $($label[$st]) übrig sind ($names)." }
         }
     })
     if ($show.Count -or $capped.Count) {
-        [void]$sb.AppendLine('Was das Beheben bringt (alle Objekte der Prüfung; per Ausnahmeliste akzeptieren zählt genauso):')
+        [void]$sb.AppendLine((L 'Was das Beheben bringt (alle Objekte der Prüfung; per Ausnahmeliste akzeptieren zählt genauso):' 'What fixing gains (all objects of the check; accepting via the exception list counts the same):'))
         foreach ($i in $show) {
-            $obj = if ($i.Objects -gt 1) { "$($i.Objects) Objekte" } else { '1 Objekt' }
-            [void]$sb.AppendLine("  +$($i.Gain) -> $($i.ScoreAfter) Punkte, Ampel $($i.GradeAfter): [$($i.Status)] $($i.Check) ($obj)")
+            $obj = if ($i.Objects -gt 1) { L "$($i.Objects) Objekte" "$($i.Objects) objects" } else { L '1 Objekt' '1 object' }
+            [void]$sb.AppendLine("  +$($i.Gain) -> $($i.ScoreAfter) $(L 'Punkte, Ampel' 'points, rating') $(Get-SsyLabel $i.GradeAfter): [$(Get-SsyLabel $i.Status)] $(Get-SsyLabel $i.Check) ($obj)")
         }
         foreach ($l in $capped) { [void]$sb.AppendLine($l) }
     }
@@ -1642,7 +1645,7 @@ function Get-SsyAssessment {
     $byCheck = @{}; foreach ($it in $breakdown.Items) { $byCheck["$($it.Status)|$($it.Check)"] = $it }
     foreach ($x in $all) {
         $it = if ($x.Category -ne 'Tool') { $byCheck["$($x.Status)|$($x.Check)"] }
-        $txt = if (-not $it) { '' } elseif ($it.Gain -le 0) { '0 (Obergrenze)' } elseif ($it.Objects -gt 1) { "+$($it.Gain) (alle $($it.Objects) Objekte)" } else { "+$($it.Gain)" }
+        $txt = if (-not $it) { '' } elseif ($it.Gain -le 0) { (L '0 (Obergrenze)' '0 (cap)') } elseif ($it.Objects -gt 1) { (L "+$($it.Gain) (alle $($it.Objects) Objekte)" "+$($it.Gain) (all $($it.Objects) objects)") } else { "+$($it.Gain)" }
         $x | Add-Member -NotePropertyName Points -NotePropertyValue $txt -Force
     }
     $grade = Get-SsyGrade $c
@@ -1651,20 +1654,20 @@ function Get-SsyAssessment {
         $worst = ($g | Sort-Object Rank -Descending | Select-Object -First 1).Status
         [pscustomobject]@{ Category = $cat; Worst = $worst; Critical = @($g | Where-Object Status -eq 'Kritisch').Count; Warnings = @($g | Where-Object Status -eq 'Warnung').Count; Infos = @($g | Where-Object Status -eq 'Info').Count; Ok = @($g | Where-Object Status -eq 'OK').Count }
     }
-    $verdict = switch ($grade) { 'Rot' { 'Es gibt kritische Befunde, die Verfügbarkeit oder Leistung unmittelbar gefährden. Diese zuerst beheben.' } 'Gelb' { 'Die Umgebung läuft, hat aber Schwachstellen bei Leistung, Ausfallsicherheit oder Betrieb.' } default { if ($toolGaps.Count) { 'Keine Auffälligkeiten in den geprüften Bereichen - einige Prüfungen fehlen jedoch (siehe unten).' } else { 'Keine Auffälligkeiten - die Umgebung ist in gutem Zustand.' } } }
-    $area = { param([string[]]$names) $w = @($c | Where-Object { $names -contains $_.Category -and $_.Rank -ge 2 }); if (@($w | Where-Object Rank -eq 3).Count) { 'kritisch' } elseif ($w.Count) { "$($w.Count) Warnung(en)" } else { 'in Ordnung' } }
-    $top = @($c | Where-Object { $_.Rank -ge 2 -and $_.Recommendation } | Sort-Object Rank -Descending | Group-Object Recommendation | Select-Object -First 6 | ForEach-Object { $f = $_.Group[0]; "[$($f.Status)] $($f.Check) - $($f.Object): $($f.Recommendation)" })
+    $verdict = switch ($grade) { 'Rot' { (L 'Es gibt kritische Befunde, die Verfügbarkeit oder Leistung unmittelbar gefährden. Diese zuerst beheben.' 'There are critical findings that directly endanger availability or performance. Fix these first.') } 'Gelb' { (L 'Die Umgebung läuft, hat aber Schwachstellen bei Leistung, Ausfallsicherheit oder Betrieb.' 'The environment is running, but has weaknesses in performance, resilience or operations.') } default { if ($toolGaps.Count) { (L 'Keine Auffälligkeiten in den geprüften Bereichen - einige Prüfungen fehlen jedoch (siehe unten).' 'No issues in the checked areas - however, some checks are missing (see below).') } else { (L 'Keine Auffälligkeiten - die Umgebung ist in gutem Zustand.' 'No issues - the environment is in good condition.') } } }
+    $area = { param([string[]]$names) $w = @($c | Where-Object { $names -contains $_.Category -and $_.Rank -ge 2 }); if (@($w | Where-Object Rank -eq 3).Count) { L 'kritisch' 'critical' } elseif ($w.Count) { L "$($w.Count) Warnung(en)" "$($w.Count) warning(s)" } else { L 'in Ordnung' 'fine' } }
+    $top = @($c | Where-Object { $_.Rank -ge 2 -and $_.Recommendation } | Sort-Object Rank -Descending | Group-Object Recommendation | Select-Object -First 6 | ForEach-Object { $f = $_.Group[0]; "[$(Get-SsyLabel $f.Status)] $(Get-SsyLabel $f.Check) - $($f.Object): $($f.Recommendation)" })
     $sb = New-Object System.Text.StringBuilder
-    [void]$sb.AppendLine("Gesamtbewertung: $grade ($score von 100 Punkten)")
-    [void]$sb.AppendLine("Kritisch: $crit   Warnungen: $warn   Hinweise: $info   OK: $ok")
+    [void]$sb.AppendLine((L "Gesamtbewertung: $grade ($score von 100 Punkten)" "Overall rating: $(Get-SsyLabel $grade) ($score of 100 points)"))
+    [void]$sb.AppendLine((L "Kritisch: $crit   Warnungen: $warn   Hinweise: $info   OK: $ok" "Critical: $crit   Warnings: $warn   Infos: $info   OK: $ok"))
     [void]$sb.AppendLine($verdict)
     $acc = @($all | Where-Object { $_.Accepted })
-    if ($acc.Count) { [void]$sb.AppendLine("$($acc.Count) Befund(e) per Ausnahmeliste akzeptiert (Status OK, ursprünglicher Status und Grund im Ergebnis).") }
-    if ($toolGaps.Count) { [void]$sb.AppendLine("ACHTUNG: Ergebnis unvollständig - $($toolGaps.Count) Abfrage(n)/Prüfung(en) konnten nicht ausgeführt werden (Bereich 'Tool'). Dort kann sich ein Problem verbergen.") }
+    if ($acc.Count) { [void]$sb.AppendLine((L "$($acc.Count) Befund(e) per Ausnahmeliste akzeptiert (Status OK, ursprünglicher Status und Grund im Ergebnis)." "$($acc.Count) finding(s) accepted via the exception list (status OK, original status and reason in the result).")) }
+    if ($toolGaps.Count) { [void]$sb.AppendLine((L "ACHTUNG: Ergebnis unvollständig - $($toolGaps.Count) Abfrage(n)/Prüfung(en) konnten nicht ausgeführt werden (Bereich 'Tool'). Dort kann sich ein Problem verbergen." "ATTENTION: result incomplete - $($toolGaps.Count) query(s)/check(s) could not be run (category 'Tool'). A problem may be hidden there.")) }
     [void]$sb.AppendLine('')
-    [void]$sb.AppendLine("Verfügbarkeit: $(& $area @('Verfügbarkeit','vDisks & Spiegel','Host-Pfade'))  |  Leistung: $(& $area @('Leistung','Spiegelstrecke','Server & Cache'))  |  Schutz/DR: $(& $area @('Replikation & Schutz'))  |  Betrieb: $(& $area @('Betrieb','Lizenz & Software','Monitore & Alarme','Windows','Netzwerk','Pools & Disks'))")
-    if ($script:PerfNarrative) { [void]$sb.AppendLine(''); [void]$sb.AppendLine('Leistung:'); [void]$sb.AppendLine($script:PerfNarrative) }
-    if ($top) { [void]$sb.AppendLine(''); [void]$sb.AppendLine('Wichtigste Maßnahmen:'); $i = 1; foreach ($t in $top) { [void]$sb.AppendLine("$i. $t"); $i++ } }
+    [void]$sb.AppendLine("$(L 'Verfügbarkeit' 'Availability'): $(& $area @('Verfügbarkeit','vDisks & Spiegel','Host-Pfade'))  |  $(L 'Leistung' 'Performance'): $(& $area @('Leistung','Spiegelstrecke','Server & Cache'))  |  $(L 'Schutz/DR' 'Protection/DR'): $(& $area @('Replikation & Schutz'))  |  $(L 'Betrieb' 'Operations'): $(& $area @('Betrieb','Lizenz & Software','Monitore & Alarme','Windows','Netzwerk','Pools & Disks'))")
+    if ($script:PerfNarrative) { [void]$sb.AppendLine(''); [void]$sb.AppendLine((L 'Leistung:' 'Performance:')); [void]$sb.AppendLine($script:PerfNarrative) }
+    if ($top) { [void]$sb.AppendLine(''); [void]$sb.AppendLine((L 'Wichtigste Maßnahmen:' 'Most important actions:')); $i = 1; foreach ($t in $top) { [void]$sb.AppendLine("$i. $t"); $i++ } }
     [void]$sb.AppendLine(''); [void]$sb.AppendLine((Format-SsyScoreBreakdown $breakdown))
     [pscustomobject]@{ Grade = $grade; Score = $score; Critical = $crit; Warnings = $warn; Infos = $info; Ok = $ok; ToolGaps = $toolGaps.Count; Complete = (-not $toolGaps.Count); Categories = @($cats)
         ScoreBreakdown = @($breakdown.Items | Select-Object Status, Check, Category, Objects, Points, Gain, ScoreAfter, GradeAfter); Summary = $sb.ToString().TrimEnd() }
@@ -1677,16 +1680,16 @@ function Compare-SsyResult($Old, $New) {
     $Old.Checks = $Old.ChecksA; $Old.Measurements = $Old.MeasA
     $oc = @{}; foreach ($c in @($Old.Checks)) { $oc["$($c.Category)|$($c.Check)|$($c.Object)"] = $c }
     $nc = @{}; foreach ($c in @($New.Checks)) { $nc["$($c.Category)|$($c.Check)|$($c.Object)"] = $c }
-    [void]$sb.AppendLine("Vergleich: alt $($Old.Time) ($($Old.Server))  ->  neu $($New.Time) ($($New.Server))")
-    [void]$sb.AppendLine("Bewertung: $($Old.Assessment.Grade) $($Old.Assessment.Score)/100  ->  $($New.Assessment.Grade) $($New.Assessment.Score)/100  (Δ $($New.Assessment.Score - $Old.Assessment.Score))")
-    [void]$sb.AppendLine("Kritisch $($Old.Assessment.Critical) -> $($New.Assessment.Critical), Warnungen $($Old.Assessment.Warnings) -> $($New.Assessment.Warnings), Hinweise $($Old.Assessment.Infos) -> $($New.Assessment.Infos)")
+    [void]$sb.AppendLine((L "Vergleich: alt $($Old.Time) ($($Old.Server))  ->  neu $($New.Time) ($($New.Server))" "Comparison: old $($Old.Time) ($($Old.Server))  ->  new $($New.Time) ($($New.Server))"))
+    [void]$sb.AppendLine((L "Bewertung: $($Old.Assessment.Grade) $($Old.Assessment.Score)/100  ->  $($New.Assessment.Grade) $($New.Assessment.Score)/100  (Δ $($New.Assessment.Score - $Old.Assessment.Score))" "Rating: $(Get-SsyLabel $Old.Assessment.Grade) $($Old.Assessment.Score)/100  ->  $(Get-SsyLabel $New.Assessment.Grade) $($New.Assessment.Score)/100  (Δ $($New.Assessment.Score - $Old.Assessment.Score))"))
+    [void]$sb.AppendLine((L "Kritisch $($Old.Assessment.Critical) -> $($New.Assessment.Critical), Warnungen $($Old.Assessment.Warnings) -> $($New.Assessment.Warnings), Hinweise $($Old.Assessment.Infos) -> $($New.Assessment.Infos)" "Critical $($Old.Assessment.Critical) -> $($New.Assessment.Critical), warnings $($Old.Assessment.Warnings) -> $($New.Assessment.Warnings), infos $($Old.Assessment.Infos) -> $($New.Assessment.Infos)"))
     $newBad = @($nc.Keys | Where-Object { $nc[$_].Rank -ge 1 -and (-not $oc.ContainsKey($_) -or [int]$oc[$_].Rank -lt [int]$nc[$_].Rank) } | Sort-Object)
     $fixed = @($oc.Keys | Where-Object { [int]$oc[$_].Rank -ge 1 -and (-not $nc.ContainsKey($_) -or [int]$nc[$_].Rank -lt [int]$oc[$_].Rank) } | Sort-Object)
-    [void]$sb.AppendLine(''); [void]$sb.AppendLine("=== Neu oder schlechter ($($newBad.Count)) ===")
-    foreach ($k in $newBad) { $n = $nc[$k]; $was = if ($oc.ContainsKey($k)) { $oc[$k].Status } else { 'neu' }; [void]$sb.AppendLine("[$was -> $($n.Status)] $($n.Category) / $($n.Check) / $($n.Object): $($n.Result)") }
-    [void]$sb.AppendLine(''); [void]$sb.AppendLine("=== Behoben oder besser ($($fixed.Count)) ===")
-    foreach ($k in $fixed) { $o = $oc[$k]; $now = if ($nc.ContainsKey($k)) { $nc[$k].Status } else { 'entfällt' }; [void]$sb.AppendLine("[$($o.Status) -> $now] $($o.Category) / $($o.Check) / $($o.Object): war: $($o.Result)") }
-    [void]$sb.AppendLine(''); [void]$sb.AppendLine('=== Leistung (Server) ===')
+    [void]$sb.AppendLine(''); [void]$sb.AppendLine((L "=== Neu oder schlechter ($($newBad.Count)) ===" "=== New or worse ($($newBad.Count)) ==="))
+    foreach ($k in $newBad) { $n = $nc[$k]; $was = if ($oc.ContainsKey($k)) { Get-SsyLabel $oc[$k].Status } else { L 'neu' 'new' }; [void]$sb.AppendLine("[$was -> $(Get-SsyLabel $n.Status)] $(Get-SsyLabel $n.Category) / $(Get-SsyLabel $n.Check) / $($n.Object): $($n.Result)") }
+    [void]$sb.AppendLine(''); [void]$sb.AppendLine((L "=== Behoben oder besser ($($fixed.Count)) ===" "=== Fixed or better ($($fixed.Count)) ==="))
+    foreach ($k in $fixed) { $o = $oc[$k]; $now = if ($nc.ContainsKey($k)) { Get-SsyLabel $nc[$k].Status } else { L 'entfällt' 'gone' }; [void]$sb.AppendLine("[$(Get-SsyLabel $o.Status) -> $now] $(Get-SsyLabel $o.Category) / $(Get-SsyLabel $o.Check) / $($o.Object): $(L 'war' 'was'): $($o.Result)") }
+    [void]$sb.AppendLine(''); [void]$sb.AppendLine((L '=== Leistung (Server) ===' '=== Performance (servers) ==='))
     $om = @{}; foreach ($x in @($Old.Measurements | Where-Object Kind -eq 'Server')) { $om[$x.Name] = $x }
     foreach ($x in @($New.Measurements | Where-Object Kind -eq 'Server')) {
         $o = $om[$x.Name]
@@ -1713,28 +1716,28 @@ function ConvertTo-SsyHtml($Result) {
     # Filter im Bericht: Status, Bereich, Volltext; Kachel-Klick wählt den Bereich. Ohne JavaScript bleiben alle Zeilen sichtbar.
     $js = 'function f(){var s={};document.querySelectorAll("#flt input[type=checkbox]").forEach(function(c){s[c.value]=c.checked});var k=document.getElementById("fcat").value,q=document.getElementById("fq").value.toLowerCase(),n=0,t=0;' +
     'document.querySelectorAll("#bef tr[data-st]").forEach(function(r){t++;var v=s[r.getAttribute("data-st")]&&(!k||r.getAttribute("data-cat")===k)&&(!q||r.textContent.toLowerCase().indexOf(q)>=0);r.style.display=v?"":"none";if(v)n++});' +
-    'document.getElementById("fn").textContent=n+" von "+t+" Befunden"}' +
+    'document.getElementById("fn").textContent=n+"' + (L ' von ' ' of ') + '"+t+"' + (L ' Befunden' ' findings') + '"}' +
     'function fc(c){document.getElementById("fcat").value=c;document.querySelectorAll("#flt input[type=checkbox]").forEach(function(x){x.checked=true});f();document.getElementById("bef").scrollIntoView()}' +
     'document.addEventListener("DOMContentLoaded",f);window.addEventListener("pageshow",f);'
-    $tiles = foreach ($t in $a.Categories) { "<div class='tile' data-cat='$(& $enc $t.Category)' onclick='fc(this.getAttribute(&quot;data-cat&quot;))' title='Befunde dieses Bereichs zeigen' style='border-left-color:$($cc[$t.Worst])'><b>$(& $enc $t.Category)</b><br>$($t.Critical) K · $($t.Warnings) W · $($t.Infos) I · $($t.Ok) OK</div>" }
-    $catOpts = ($a.Categories | ForEach-Object { "<option value='$(& $enc $_.Category)'>$(& $enc $_.Category)</option>" }) -join ''
-    $stBoxes = ('Kritisch', 'Warnung', 'Info', 'OK' | ForEach-Object { "<label><input type='checkbox' value='$_'$(if ($_ -ne 'OK') { ' checked' }) onchange='f()'> $_</label>" }) -join ' '
-    $filter = "<div id='flt'>$stBoxes <select id='fcat' onchange='f()'><option value=''>Alle Bereiche</option>$catOpts</select> <input type='search' id='fq' placeholder='Suche …' oninput='f()'> <span id='fn'></span></div>"
-    $rows = foreach ($c in $Result.Checks) { "<tr class='$($c.Status)$(if ($c.Accepted) { ' acc' })' data-st='$($c.Status)' data-cat='$(& $enc $c.Category)'><td>$(& $enc $c.Status)</td><td>$(& $enc $c.Points)</td><td>$(& $enc $c.Category)</td><td>$(& $enc $c.Check)</td><td>$(& $enc $c.Object)</td><td>$(& $enc $c.Result)$(if ($c.Details) { "<details><summary>Details</summary><pre>$(& $enc $c.Details)</pre></details>" })</td><td>$(& $enc $c.Recommendation)</td></tr>" }
-    $cmp = if ($Result.Comparison) { "<h2>Vergleich mit früherem Bericht</h2><pre>$(& $enc $Result.Comparison)</pre>" } else { '' }
+    $tiles = foreach ($t in $a.Categories) { "<div class='tile' data-cat='$(& $enc $t.Category)' onclick='fc(this.getAttribute(&quot;data-cat&quot;))' title='$(L 'Befunde dieses Bereichs zeigen' 'Show the findings of this category')' style='border-left-color:$($cc[$t.Worst])'><b>$(& $enc (Get-SsyLabel $t.Category))</b><br>$($t.Critical) $(L 'K' 'C') · $($t.Warnings) W · $($t.Infos) I · $($t.Ok) OK</div>" }
+    $catOpts = ($a.Categories | ForEach-Object { "<option value='$(& $enc $_.Category)'>$(& $enc (Get-SsyLabel $_.Category))</option>" }) -join ''
+    $stBoxes = ('Kritisch', 'Warnung', 'Info', 'OK' | ForEach-Object { "<label><input type='checkbox' value='$_'$(if ($_ -ne 'OK') { ' checked' }) onchange='f()'> $(Get-SsyLabel $_)</label>" }) -join ' '
+    $filter = "<div id='flt'>$stBoxes <select id='fcat' onchange='f()'><option value=''>$(L 'Alle Bereiche' 'All categories')</option>$catOpts</select> <input type='search' id='fq' placeholder='$(L 'Suche …' 'Search …')' oninput='f()'> <span id='fn'></span></div>"
+    $rows = foreach ($c in $Result.Checks) { "<tr class='$($c.Status)$(if ($c.Accepted) { ' acc' })' data-st='$($c.Status)' data-cat='$(& $enc $c.Category)'><td>$(& $enc (Get-SsyLabel $c.Status))</td><td>$(& $enc $c.Points)</td><td>$(& $enc (Get-SsyLabel $c.Category))</td><td>$(& $enc (Get-SsyLabel $c.Check))</td><td>$(& $enc $c.Object)</td><td>$(& $enc $c.Result)$(if ($c.Details) { "<details><summary>Details</summary><pre>$(& $enc $c.Details)</pre></details>" })</td><td>$(& $enc $c.Recommendation)</td></tr>" }
+    $cmp = if ($Result.Comparison) { "<h2>$(L 'Vergleich mit früherem Bericht' 'Comparison with earlier report')</h2><pre>$(& $enc $Result.Comparison)</pre>" } else { '' }
     @"
-<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SANsymphony Diagnose $(& $enc $Result.Server)</title><style>$css</style></head><body>
-<h1>SANsymphony Diagnose</h1><small>Server $(& $enc $Result.Server) · Gruppe $(& $enc $Result.Group) · $(& $enc $Result.Time) · Messdauer $($Result.Seconds) s · Tool $(& $enc $Result.ToolVersion)</small><br>
-<div class="grade" style="background:$color">$(& $enc $a.Grade) - $($a.Score)/100</div>
+<!DOCTYPE html><html lang="$(L 'de' 'en')"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SANsymphony Diagnose $(& $enc $Result.Server)</title><style>$css</style></head><body>
+<h1>SANsymphony Diagnose</h1><small>Server $(& $enc $Result.Server) · $(L 'Gruppe' 'Group') $(& $enc $Result.Group) · $(& $enc $Result.Time) · $(L 'Messdauer' 'Measurement') $($Result.Seconds) s · Tool $(& $enc $Result.ToolVersion)</small><br>
+<div class="grade" style="background:$color">$(& $enc (Get-SsyLabel $a.Grade)) - $($a.Score)/100</div>
 <div class="tiles">$($tiles -join '')</div>
 <pre>$(& $enc $a.Summary)</pre>
 $cmp
-<h2>Befunde</h2>$filter<table id="bef"><tr><th>Status</th><th title="Punkte, die das Beheben oder Akzeptieren dieser Prüfung (alle Objekte) bringt">Punkte</th><th>Bereich</th><th>Prüfung</th><th>Objekt</th><th>Ergebnis</th><th>Empfehlung</th></tr>
+$(if ($script:Lang -eq 'en') { '<h2>Findings</h2>' + $filter + '<table id="bef"><tr><th>Status</th><th title="Points gained by fixing or accepting this check (all objects)">Points</th><th>Category</th><th>Check</th><th>Object</th><th>Result</th><th>Recommendation</th></tr>' } else { '<h2>Befunde</h2>' + $filter + '<table id="bef"><tr><th>Status</th><th title="Punkte, die das Beheben oder Akzeptieren dieser Prüfung (alle Objekte) bringt">Punkte</th><th>Bereich</th><th>Prüfung</th><th>Objekt</th><th>Ergebnis</th><th>Empfehlung</th></tr>' })
 $($rows -join "`n")
 </table>
 <script>$js</script>
-<h2>Messwerte</h2><pre>$(& $enc $Result.MeasurementText)</pre>
-<h2>Bestand</h2><pre>$(& $enc $Result.InventoryText)</pre>
+<h2>$(L 'Messwerte' 'Measurements')</h2><pre>$(& $enc $Result.MeasurementText)</pre>
+<h2>$(L 'Bestand' 'Inventory')</h2><pre>$(& $enc $Result.InventoryText)</pre>
 </body></html>
 "@
 }
@@ -1749,48 +1752,48 @@ function Invoke-SsyDiagnosis([int]$Seconds = 60, [switch]$SkipPerformance, [swit
     Import-SsyConfig $ConfigPath
     try {
         if ($ImportRaw) {
-            Write-SsyProgress 2 'Lade Rohdaten für die Offline-Analyse …'; Import-SsyRawData $ImportRaw
+            Write-SsyProgress 2 (L 'Lade Rohdaten für die Offline-Analyse …' 'Loading raw data for offline analysis …'); Import-SsyRawData $ImportRaw
             $m0 = $script:Raw.Meta; $SkipPerformance = ([int]$m0.Seconds -eq 0); $Seconds = [int]$m0.Seconds; $DeepAnalysis = $false
         } elseif ($ExportRaw) {
-            Write-SsyProgress 1 'Lade DataCore-Cmdlets und starte Aufzeichnung …'; Import-SsyCmdlets; Enable-SsyRawRecording -Seconds $Seconds -SkipPerformance:$SkipPerformance -ToolVersion $ToolVersion
+            Write-SsyProgress 1 (L 'Lade DataCore-Cmdlets und starte Aufzeichnung …' 'Loading DataCore cmdlets and starting recording …'); Import-SsyCmdlets; Enable-SsyRawRecording -Seconds $Seconds -SkipPerformance:$SkipPerformance -ToolVersion $ToolVersion
         }
-        Write-SsyProgress 2 'Verbinde mit DataCore und lese Konfiguration …'; Initialize-Ssy; Test-SsySchema
+        Write-SsyProgress 2 (L 'Verbinde mit DataCore und lese Konfiguration …' 'Connecting to DataCore and reading configuration …'); Initialize-Ssy; Test-SsySchema
         if (Test-SsyOffline) {
-            Add-SsyCheck 'Tool' 'Offline-Analyse' "$($script:Raw.Meta.Computer)" 'Info' "Auswertung aufgezeichneter Rohdaten von $($script:Raw.Meta.Computer) vom $($script:RefTime.ToString('dd.MM.yyyy HH:mm')) (aufgezeichnet mit Tool $($script:Raw.Meta.ToolVersion)) - Windows-, Netzwerk-, Spiegelstrecken- und Zeitprüfungen entfallen, sie brauchen den Server selbst" 'Für diese Prüfungen das Tool direkt auf dem Server ausführen'
+            Add-SsyCheck 'Tool' 'Offline-Analyse' "$($script:Raw.Meta.Computer)" 'Info' (L "Auswertung aufgezeichneter Rohdaten von $($script:Raw.Meta.Computer) vom $($script:RefTime.ToString('dd.MM.yyyy HH:mm')) (aufgezeichnet mit Tool $($script:Raw.Meta.ToolVersion)) - Windows-, Netzwerk-, Spiegelstrecken- und Zeitprüfungen entfallen, sie brauchen den Server selbst" "Analysis of recorded raw data from $($script:Raw.Meta.Computer) of $($script:RefTime.ToString('yyyy-MM-dd HH:mm')) (recorded with tool $($script:Raw.Meta.ToolVersion)) - Windows, network, mirror link and time checks are skipped, they need the server itself") (L 'Für diese Prüfungen das Tool direkt auf dem Server ausführen' 'Run the tool directly on the server for these checks')
         }
-        Write-SsyProgress 8 'Prüfe Gruppe, Lizenz, Server, Zeit, Sicherung, Alarmierung …'; Test-SsyGroupAndServers
-        Write-SsyProgress 16 'Prüfe Pools und Disks …'; Test-SsyPoolsDisks
-        Write-SsyProgress 22 'Prüfe virtuelle Disks und Spiegel …'; Test-SsyVirtualDisks
-        Write-SsyProgress 28 'Prüfe Host-Pfade und Spiegelpfade …'; Test-SsyHostPaths; Test-SsyFabric
-        Write-SsyProgress 33 'Prüfe Replikation, Snapshots, Monitore und Alarme …'; Test-SsyProtection; Test-SsyMonitorsAlerts
+        Write-SsyProgress 8 (L 'Prüfe Gruppe, Lizenz, Server, Zeit, Sicherung, Alarmierung …' 'Checking group, license, servers, time, backup, alerting …'); Test-SsyGroupAndServers
+        Write-SsyProgress 16 (L 'Prüfe Pools und Disks …' 'Checking pools and disks …'); Test-SsyPoolsDisks
+        Write-SsyProgress 22 (L 'Prüfe virtuelle Disks und Spiegel …' 'Checking virtual disks and mirrors …'); Test-SsyVirtualDisks
+        Write-SsyProgress 28 (L 'Prüfe Host-Pfade und Spiegelpfade …' 'Checking host paths and mirror paths …'); Test-SsyHostPaths; Test-SsyFabric
+        Write-SsyProgress 33 (L 'Prüfe Replikation, Snapshots, Monitore und Alarme …' 'Checking replication, snapshots, monitors and alerts …'); Test-SsyProtection; Test-SsyMonitorsAlerts
         if (-not (Test-SsyOffline)) {
-            Write-SsyProgress 40 'Prüfe Windows (Dienste, Energie, CPU, Ereignisse, Sicherheit) …'; Test-SsyHostOs
-            Write-SsyProgress 46 'Prüfe Netzwerk und Spiegelstrecke (Ping-/MTU-Tests) …'; Test-SsyNetwork
+            Write-SsyProgress 40 (L 'Prüfe Windows (Dienste, Energie, CPU, Ereignisse, Sicherheit) …' 'Checking Windows (services, power, CPU, events, security) …'); Test-SsyHostOs
+            Write-SsyProgress 46 (L 'Prüfe Netzwerk und Spiegelstrecke (Ping-/MTU-Tests) …' 'Checking network and mirror link (ping/MTU tests) …'); Test-SsyNetwork
         }
-        if ($DeepAnalysis) { Write-SsyProgress 52 'Tiefenanalyse: Paketmitschnitt iSCSI (20 s) …'; Invoke-SsyDeepAnalysis -Seconds 20 }
+        if ($DeepAnalysis) { Write-SsyProgress 52 (L 'Tiefenanalyse: Paketmitschnitt iSCSI (20 s) …' 'Deep analysis: iSCSI packet capture (20 s) …'); Invoke-SsyDeepAnalysis -Seconds 20 }
         $m = @()
-        if (-not $SkipPerformance) { Write-SsyProgress 55 "Messe Leistung ($Seconds s) …"; $m = @(Measure-SsyPerformance -Seconds $Seconds); Write-SsyProgress 92 'Bewerte Leistung …'; Test-SsyPerformance $m }
-        else { $script:PerfNarrative = 'Leistungsmessung übersprungen.' }
+        if (-not $SkipPerformance) { Write-SsyProgress 55 (L "Messe Leistung ($Seconds s) …" "Measuring performance ($Seconds s) …"); $m = @(Measure-SsyPerformance -Seconds $Seconds); Write-SsyProgress 92 (L 'Bewerte Leistung …' 'Assessing performance …'); Test-SsyPerformance $m }
+        else { $script:PerfNarrative = (L 'Leistungsmessung übersprungen.' 'Performance measurement skipped.') }
         if ($script:PerfFailures.Count) {
-            Add-SsyCheck 'Tool' 'Leistungszähler' $script:Group.Caption 'Info' "Für $($script:PerfFailures.Count) Objekt(e) waren keine Leistungszähler lesbar - Kapazitäts-, Resync-, Replikations- und Leistungswerte fehlen dort" 'Dienst DataCore Executive prüfen; ggf. Messung wiederholen' ("Objekt-IDs (max. 20):`r`n" + (($script:PerfFailures | Select-Object -First 20) -join "`r`n"))
+            Add-SsyCheck 'Tool' 'Leistungszähler' $script:Group.Caption 'Info' (L "Für $($script:PerfFailures.Count) Objekt(e) waren keine Leistungszähler lesbar - Kapazitäts-, Resync-, Replikations- und Leistungswerte fehlen dort" "No performance counters were readable for $($script:PerfFailures.Count) object(s) - capacity, resync, replication and performance values are missing there") (L 'Dienst DataCore Executive prüfen; ggf. Messung wiederholen' 'Check the DataCore Executive service; repeat the measurement if needed') ((L "Objekt-IDs (max. 20):`r`n" "Object IDs (max. 20):`r`n") + (($script:PerfFailures | Select-Object -First 20) -join "`r`n"))
         }
         Set-SsyExceptions
         $checks =@($script:Checks.ToArray() | Sort-Object @{ e = 'Rank'; Descending = $true }, Category, Check, Object)
         $off = Test-SsyOffline
         $res = [pscustomobject]@{
-            Time = $(if ($off) { "$($script:RefTime.ToString('dd.MM.yyyy HH:mm')) (offline ausgewertet)" } else { (Get-Date).ToString('dd.MM.yyyy HH:mm') })
+            Time = $(if ($off) { "$($script:RefTime.ToString((L 'dd.MM.yyyy HH:mm' 'yyyy-MM-dd HH:mm'))) $(L '(offline ausgewertet)' '(analyzed offline)')" } else { (Get-Date).ToString((L 'dd.MM.yyyy HH:mm' 'yyyy-MM-dd HH:mm')) })
             Server = $(if ($off) { "$($script:Raw.Meta.Computer)" } else { $env:COMPUTERNAME }); Group = $script:Group.Caption; Seconds = $(if ($SkipPerformance) { 0 } else { $Seconds }); ToolVersion = $ToolVersion
-            Checks = $checks; Measurements = $m; MeasurementText = $(if ($m.Count) { Format-SsyMeasurement $m } else { 'Keine Leistungsmessung.' }); InventoryText = $script:Inventory.ToString()
+            Checks = $checks; Measurements = $m; MeasurementText = $(if ($m.Count) { Format-SsyMeasurement $m } else { (L 'Keine Leistungsmessung.' 'No performance measurement.') }); InventoryText = $script:Inventory.ToString()
             Assessment = (Get-SsyAssessment); Comparison = $null; PerfNarrative = $script:PerfNarrative
         }
-        if ($Compare) { try { $res.Comparison = Compare-SsyResult $Compare $res } catch { $res.Comparison = "Vergleich nicht möglich: $($_.Exception.Message)" } }
+        if ($Compare) { try { $res.Comparison = Compare-SsyResult $Compare $res } catch { $res.Comparison = (L "Vergleich nicht möglich: $($_.Exception.Message)" "Comparison not possible: $($_.Exception.Message)") } }
         if ($ExportRaw -and -not $ImportRaw) {
-            Write-SsyProgress 96 'Speichere Rohdaten …'
-            try { Save-SsyRawData $ExportRaw; Write-SsyLog "Rohdaten gespeichert: $ExportRaw" }
-            catch { Write-SsyLog "Rohdaten konnten nicht gespeichert werden: $($_.Exception.Message)"; if ($sync) { $sync.RawError = "$($_.Exception.Message)" } else { Write-Warning "Rohdaten konnten nicht gespeichert werden: $($_.Exception.Message)" } }
+            Write-SsyProgress 96 (L 'Speichere Rohdaten …' 'Saving raw data …')
+            try { Save-SsyRawData $ExportRaw; Write-SsyLog (L "Rohdaten gespeichert: $ExportRaw" "Raw data saved: $ExportRaw") }
+            catch { Write-SsyLog (L "Rohdaten konnten nicht gespeichert werden: $($_.Exception.Message)" "Raw data could not be saved: $($_.Exception.Message)"); if ($sync) { $sync.RawError = "$($_.Exception.Message)" } else { Write-Warning (L "Rohdaten konnten nicht gespeichert werden: $($_.Exception.Message)" "Raw data could not be saved: $($_.Exception.Message)") } }
         }
         if ($sync) { $sync.Result = $res }
-        Write-SsyProgress 100 "Fertig: $($checks.Count) Prüfergebnisse."
+        Write-SsyProgress 100 (L "Fertig: $($checks.Count) Prüfergebnisse." "Done: $($checks.Count) check results.")
         $res
     } catch { if ($sync) { $sync.Error = "$($_.Exception.Message)" }; throw }
     finally {
@@ -1806,59 +1809,59 @@ function New-SsyDemoResult([string]$ToolVersion = '') {
     $script:Inventory = New-Object System.Text.StringBuilder
     $script:Group = [pscustomobject]@{ Caption = 'DEMO-GROUP' }
     $c = @(
-        @('Lizenz & Software', 'Lizenzablauf', 'DEMO-GROUP', 'Warnung', 'Nächster Ablauf: in 21 Tagen', (L 'Lizenz rechtzeitig verlängern - abgelaufene Lizenz stoppt Server' 'Renew the license in time - an expired license stops the servers')),
-        @('Lizenz & Software', 'Lizenz-Compliance', 'DEMO-GROUP', 'OK', 'Lizenztyp: Standard', ''),
-        @('Lizenz & Software', 'Gleicher Versionsstand', 'DEMO-GROUP', 'OK', 'Alle Server auf 10.0 PSP 22 (Build 15.0.2200.53414)', ''),
+        @('Lizenz & Software', 'Lizenzablauf', 'DEMO-GROUP', 'Warnung', (L 'Nächster Ablauf: in 21 Tagen' 'Next expiry: in 21 days'), (L 'Lizenz rechtzeitig verlängern - abgelaufene Lizenz stoppt Server' 'Renew the license in time - an expired license stops the servers')),
+        @('Lizenz & Software', 'Lizenz-Compliance', 'DEMO-GROUP', 'OK', (L 'Lizenztyp: Standard' 'License type: Standard'), ''),
+        @('Lizenz & Software', 'Gleicher Versionsstand', 'DEMO-GROUP', 'OK', (L 'Alle Server auf 10.0 PSP 22 (Build 15.0.2200.53414)' 'All servers on 10.0 PSP 22 (Build 15.0.2200.53414)'), ''),
         @('Verfügbarkeit', 'Serverstatus', 'SDS-A', 'OK', 'Online', ''), @('Verfügbarkeit', 'Serverstatus', 'SDS-B', 'OK', 'Online', ''),
         @('Verfügbarkeit', 'Witness (Split-Brain-Schutz)', 'DEMO-GROUP', 'Info', (L 'Kein Witness konfiguriert' 'No witness configured'), (L 'Bei zwei Servern einen Witness einrichten, damit bei Verbindungsverlust automatisch die richtige Seite aktiv bleibt' 'With two servers, set up a witness so that the correct side automatically stays active if the connection is lost')),
-        @('Verfügbarkeit', 'Host erreicht beide Spiegelseiten', 'esx02.demo.local / VD-SQL01', 'Warnung', 'Aktive Pfade nur zu: SDS-A', (L 'Fällt dieser Server aus, verliert der Host die vDisk - Pfade zum zweiten Server herstellen' 'If this server fails, the host loses the vDisk - establish paths to the second server')),
+        @('Verfügbarkeit', 'Host erreicht beide Spiegelseiten', 'esx02.demo.local / VD-SQL01', 'Warnung', (L 'Aktive Pfade nur zu: SDS-A' 'Active paths only to: SDS-A'), (L 'Fällt dieser Server aus, verliert der Host die vDisk - Pfade zum zweiten Server herstellen' 'If this server fails, the host loses the vDisk - establish paths to the second server')),
         @('Server & Cache', 'Schreib-Cache-Modus', 'SDS-A', 'OK', 'WritebackGlobal', ''), @('Server & Cache', 'Schreib-Cache-Modus', 'SDS-B', 'OK', 'WritebackGlobal', ''),
-        @('Server & Cache', 'Freier Arbeitsspeicher', 'SDS-B', 'Warnung', '1.4 GB von 64 GB frei (2.2 %)', 'RAM erweitern oder Speicherverbraucher begrenzen'),
-        @('Server & Cache', 'Cache-Größe', 'SDS-A', 'OK', '38.4 GB Cache (60 % des RAM)', ''),
-        @('Pools & Disks', 'Freie Kapazität', 'Pool1 on SDS-A', 'Warnung', '14 % frei (2.1 TB von 15.0 TB)', (L 'Kapazitätserweiterung planen' 'Plan a capacity expansion')),
-        @('Pools & Disks', 'Freie Kapazität', 'Pool1 on SDS-B', 'OK', '41 % frei (6.2 TB von 15.0 TB)', ''),
+        @('Server & Cache', 'Freier Arbeitsspeicher', 'SDS-B', 'Warnung', (L '1.4 GB von 64 GB frei (2.2 %)' '1.4 GB of 64 GB free (2.2 %)'), (L 'RAM erweitern oder Speicherverbraucher begrenzen' 'Add RAM or limit memory consumers')),
+        @('Server & Cache', 'Cache-Größe', 'SDS-A', 'OK', (L '38.4 GB Cache (60 % des RAM)' '38.4 GB cache (60 % of RAM)'), ''),
+        @('Pools & Disks', 'Freie Kapazität', 'Pool1 on SDS-A', 'Warnung', (L '14 % frei (2.1 TB von 15.0 TB)' '14 % free (2.1 TB of 15.0 TB)'), (L 'Kapazitätserweiterung planen' 'Plan a capacity expansion')),
+        @('Pools & Disks', 'Freie Kapazität', 'Pool1 on SDS-B', 'OK', (L '41 % frei (6.2 TB von 15.0 TB)' '41 % free (6.2 TB of 15.0 TB)'), ''),
         @('Pools & Disks', 'S.M.A.R.T.', 'Disk 7 on SDS-B', 'Kritisch', 'SMART: PredictFailure', (L 'Disk vorsorglich ersetzen' 'Replace the disk as a precaution')),
-        @('vDisks & Spiegel', 'Spiegel-Resynchronisation', 'VD-FILE01 on SDS-B', 'Warnung', 'Resync läuft: 312.4 GB offen (63 %)', 'Während des Resync ist die Redundanz eingeschränkt'),
+        @('vDisks & Spiegel', 'Spiegel-Resynchronisation', 'VD-FILE01 on SDS-B', 'Warnung', (L 'Resync läuft: 312.4 GB offen (63 %)' 'Resync running: 312.4 GB outstanding (63 %)'), (L 'Während des Resync ist die Redundanz eingeschränkt' 'Redundancy is reduced during the resync')),
         @('vDisks & Spiegel', 'vDisk-Status', 'VD-SQL01', 'OK', 'Online, MultiPathMirrored, 2048.0 GB', ''),
-        @('Host-Pfade', 'Aktive Pfade je vDisk', 'esx01.demo.local / VD-SQL01', 'OK', '4 von 4 Pfaden aktiv', ''),
-        @('Host-Pfade', 'Aktive Pfade je vDisk', 'esx02.demo.local / VD-SQL01', 'Warnung', '2 von 4 Pfaden aktiv; ohne Verbindung: SDS-B-FE1 on SDS-B, SDS-B-FE2 on SDS-B', (L 'Fehlende iSCSI-Sessions herstellen (Netz, Subnetze, VMkernel-Ports/Initiator-IPs, Discovery, Rescan)' 'Establish the missing iSCSI sessions (network, subnets, VMkernel ports/initiator IPs, discovery, rescan)')),
-        @('Host-Pfade', 'Initiator-IPs des Hosts', 'esx02.demo.local', 'Warnung', 'Alle Sessions kommen von einer einzigen IP (10.20.1.12)', 'Zweiten iSCSI-Netzwerkport (z. B. VMkernel) im zweiten Netz anlegen'),
-        @('Replikation & Schutz', 'Replikationsstatus', 'VD-SQL01', 'OK', 'Status: Replicating; Übertragung: Enabled; Fehler: keine', ''),
-        @('Replikation & Schutz', 'Replikationsrückstand', 'VD-FILE01', 'Warnung', 'Zeitversatz 42.5 min', (L 'Bandbreite zur DR-Seite und Puffer prüfen - bei Ausfall gingen diese Daten verloren' 'Check the bandwidth to the DR site and the buffer - this data would be lost in a failure')),
-        @('Replikation & Schutz', 'Snapshots/CDP/Rollbacks', 'DEMO-GROUP', 'OK', '6 Snapshot(s), 2 vDisk-Seite(n) mit CDP, 0 Rollback(s)', ''),
-        @('Monitore & Alarme', 'Alarme letzte 24 h', 'DEMO-GROUP', 'Warnung', '12 Fehler, 31 Warnungen', (L 'Häufigste Fehler prüfen (Details)' 'Check the most frequent errors (details)')),
+        @('Host-Pfade', 'Aktive Pfade je vDisk', 'esx01.demo.local / VD-SQL01', 'OK', (L '4 von 4 Pfaden aktiv' '4 of 4 paths active'), ''),
+        @('Host-Pfade', 'Aktive Pfade je vDisk', 'esx02.demo.local / VD-SQL01', 'Warnung', (L '2 von 4 Pfaden aktiv; ohne Verbindung: SDS-B-FE1 on SDS-B, SDS-B-FE2 on SDS-B' '2 of 4 paths active; not connected: SDS-B-FE1 on SDS-B, SDS-B-FE2 on SDS-B'), (L 'Fehlende iSCSI-Sessions herstellen (Netz, Subnetze, VMkernel-Ports/Initiator-IPs, Discovery, Rescan)' 'Establish the missing iSCSI sessions (network, subnets, VMkernel ports/initiator IPs, discovery, rescan)')),
+        @('Host-Pfade', 'Initiator-IPs des Hosts', 'esx02.demo.local', 'Warnung', (L 'Alle Sessions kommen von einer einzigen IP (10.20.1.12)' 'All sessions come from a single IP (10.20.1.12)'), (L 'Zweiten iSCSI-Netzwerkport (z. B. VMkernel) im zweiten Netz anlegen' 'Create a second iSCSI network port (e.g. VMkernel) in the second network')),
+        @('Replikation & Schutz', 'Replikationsstatus', 'VD-SQL01', 'OK', (L 'Status: Replicating; Übertragung: Enabled; Fehler: keine' 'Status: Replicating; transfer: Enabled; failure: none'), ''),
+        @('Replikation & Schutz', 'Replikationsrückstand', 'VD-FILE01', 'Warnung', (L 'Zeitversatz 42.5 min' 'Time lag 42.5 min'), (L 'Bandbreite zur DR-Seite und Puffer prüfen - bei Ausfall gingen diese Daten verloren' 'Check the bandwidth to the DR site and the buffer - this data would be lost in a failure')),
+        @('Replikation & Schutz', 'Snapshots/CDP/Rollbacks', 'DEMO-GROUP', 'OK', (L '6 Snapshot(s), 2 vDisk-Seite(n) mit CDP, 0 Rollback(s)' '6 snapshot(s), 2 vDisk side(s) with CDP, 0 rollback(s)'), ''),
+        @('Monitore & Alarme', 'Alarme letzte 24 h', 'DEMO-GROUP', 'Warnung', (L '12 Fehler, 31 Warnungen' '12 errors, 31 warnings'), (L 'Häufigste Fehler prüfen (Details)' 'Check the most frequent errors (details)')),
         @('Monitore & Alarme', 'I/O latency', 'I/O latency of Virtual Disk VD-SQL01', 'Warnung', 'The I/O latency is >= 120ms', (L 'Siehe DataCore-Konsole, Bereich Monitore' 'See the DataCore console, Monitors section')),
         @('Betrieb', 'Alarmierung (E-Mail/Syslog)', 'DEMO-GROUP', 'Warnung', (L 'Weder E-Mail- noch Syslog-Benachrichtigung eingerichtet' 'Neither e-mail nor syslog notification configured'), (L 'SMTP oder Syslog einrichten, damit Ausfälle und Warnungen jemand erfährt' 'Set up SMTP or syslog so that someone learns about failures and warnings')),
-        @('Betrieb', 'Uhrzeit synchron', 'SDS-B', 'OK', 'Abweichung zu diesem Server: 0.4 s', ''),
-        @('Betrieb', 'Konfigurationssicherung', 'SDS-A', 'Warnung', 'Letzte Sicherung: BACKUP_SDS-A.zip vor 38 Tag(en)', (L 'Konfiguration nach jeder Änderung und regelmäßig sichern' 'Back up the configuration after every change and regularly')),
-        @('Windows', 'Energiesparplan', 'SDS-A', 'OK', 'Höchstleistung', ''),
-        @('Windows', 'Virenschutz-Ausnahmen', 'SDS-A', 'Warnung', 'Defender-Echtzeitschutz aktiv, keine Ausnahme für DataCore-Ordner', 'Ausnahmen gemäß DataCore-Empfehlung setzen'),
-        @('Windows', 'CPU-Auslastung', 'SDS-A', 'OK', '16 logische CPUs, Auslastung 38 %; 2 für DataCore-Poller reserviert', ''),
-        @('Netzwerk', 'Getrennte Subnetze je Pfad', 'SDS-A', 'Warnung', 'Mehrere Karten liegen im selben IP-Netz: MR1 10.30.0.0/16 <-> MR2 10.30.0.0/16', 'Jedem Pfad ein eigenes Subnetz geben (z. B. /24 je Netz) - auf allen Servern UND auf den Hosts'),
-        @('Netzwerk', 'Netzwerkkarten-Typ', 'MR1 (SDS-A-MR1, 10.30.1.11/16)', 'Warnung', 'Emulierte/ältere NIC: Intel(R) 82574L Gigabit Network Connection', 'Im Hypervisor auf VMXNET3 (paravirtualisiert) umstellen'),
+        @('Betrieb', 'Uhrzeit synchron', 'SDS-B', 'OK', (L 'Abweichung zu diesem Server: 0.4 s' 'Offset to this server: 0.4 s'), ''),
+        @('Betrieb', 'Konfigurationssicherung', 'SDS-A', 'Warnung', (L 'Letzte Sicherung: BACKUP_SDS-A.zip vor 38 Tag(en)' 'Last backup: BACKUP_SDS-A.zip 38 day(s) ago'), (L 'Konfiguration nach jeder Änderung und regelmäßig sichern' 'Back up the configuration after every change and regularly')),
+        @('Windows', 'Energiesparplan', 'SDS-A', 'OK', (L 'Höchstleistung' 'High performance'), ''),
+        @('Windows', 'Virenschutz-Ausnahmen', 'SDS-A', 'Warnung', (L 'Defender-Echtzeitschutz aktiv, keine Ausnahme für DataCore-Ordner' 'Defender real-time protection active, no exclusion for DataCore folders'), (L 'Ausnahmen gemäß DataCore-Empfehlung setzen' 'Set exclusions according to the DataCore recommendation')),
+        @('Windows', 'CPU-Auslastung', 'SDS-A', 'OK', (L '16 logische CPUs, Auslastung 38 %; 2 für DataCore-Poller reserviert' '16 logical CPUs, load 38 %; 2 reserved for DataCore pollers'), ''),
+        @('Netzwerk', 'Getrennte Subnetze je Pfad', 'SDS-A', 'Warnung', (L 'Mehrere Karten liegen im selben IP-Netz: MR1 10.30.0.0/16 <-> MR2 10.30.0.0/16' 'Several adapters are in the same IP network: MR1 10.30.0.0/16 <-> MR2 10.30.0.0/16'), (L 'Jedem Pfad ein eigenes Subnetz geben (z. B. /24 je Netz) - auf allen Servern UND auf den Hosts' 'Give each path its own subnet (e.g. /24 per network) - on all servers AND on the hosts')),
+        @('Netzwerk', 'Netzwerkkarten-Typ', 'MR1 (SDS-A-MR1, 10.30.1.11/16)', 'Warnung', (L 'Emulierte/ältere NIC: Intel(R) 82574L Gigabit Network Connection' 'Emulated/older NIC: Intel(R) 82574L Gigabit Network Connection'), (L 'Im Hypervisor auf VMXNET3 (paravirtualisiert) umstellen' 'Switch to VMXNET3 (paravirtualized) in the hypervisor')),
         @('Netzwerk', 'Energiesparen der Karte', 'FE1 (SDS-A-FE1, 10.20.1.11/24)', 'Warnung', (L 'Windows darf die Karte zum Energiesparen abschalten' 'Windows may turn off the adapter to save power'), (L 'In den Karteneigenschaften die Energiesparoption deaktivieren' 'Disable the power saving option in the adapter properties')),
-        @('Netzwerk', 'DataCore-Verwaltungsport 3793', 'SDS-B', 'OK', 'sds-b.demo.local (10.10.0.12) erreichbar', ''),
-        @('Spiegelstrecke', 'Pfadtrennung Spiegel-Sessions', 'SDS-A', 'Warnung', 'Alle ausgehenden Spiegel-Sessions (10.30.1.12, 10.30.2.12) nutzen dieselbe Quell-IP 10.30.1.11 - die zweite Spiegelkarte sendet nicht', (L 'Spiegelnetze in getrennte Subnetze legen, damit jeder Spiegelpfad seine eigene Karte nutzt' 'Put the mirror networks in separate subnets so that each mirror path uses its own adapter')),
-        @('Spiegelstrecke', 'Netzlaufzeit', '10.30.1.11 -> 10.30.1.12', 'OK', 'TCP-Verbindungsaufbau Port 3260: Median 0.21 ms, max 0.48 ms (20 Messungen); Ping Ø < 1 ms', ''),
-        @('Spiegelstrecke', 'MTU Ende-zu-Ende', '10.30.1.11 -> 10.30.1.12', 'OK', 'MTU 9000 durchgängig', ''),
-        @('Spiegelstrecke', 'Fehlschlagende Anmeldeversuche', '10.20.1.12 -> 10.20.2.11 (FE2)', 'Warnung', 'Initiator 10.20.1.12 versucht sich anzumelden, liegt aber nicht im Subnetz der Zielkarte', 'Auf der Initiator-Seite einen Netzwerkport im passenden Subnetz verwenden (z. B. ESXi: VMkernel-Port mit /24 im Zielnetz)'),
-        @('Leistung', 'Antwortzeit für Hosts', 'SDS-A', 'Warnung', '14.8 ms bei 412 IOPS / 51.5 MB/s', 'Wahrscheinliche Ursache: Spiegelziel SDS-B braucht 9.6 ms pro Spiegel-Schreibvorgang'),
-        @('Leistung', 'Spiegel-Schreiblatenz', 'SDS-B', 'Warnung', '9.6 ms bei 288 Spiegel-IOPS (jeder Host-Schreibvorgang wartet darauf)', 'Cache (99 % Treffer) und Pool (1.2 ms) auf SDS-B sind unauffällig - die Zeit geht auf der Spiegelstrecke verloren'),
+        @('Netzwerk', 'DataCore-Verwaltungsport 3793', 'SDS-B', 'OK', (L 'sds-b.demo.local (10.10.0.12) erreichbar' 'sds-b.demo.local (10.10.0.12) reachable'), ''),
+        @('Spiegelstrecke', 'Pfadtrennung Spiegel-Sessions', 'SDS-A', 'Warnung', (L 'Alle ausgehenden Spiegel-Sessions (10.30.1.12, 10.30.2.12) nutzen dieselbe Quell-IP 10.30.1.11 - die zweite Spiegelkarte sendet nicht' 'All outgoing mirror sessions (10.30.1.12, 10.30.2.12) use the same source IP 10.30.1.11 - the second mirror adapter does not send'), (L 'Spiegelnetze in getrennte Subnetze legen, damit jeder Spiegelpfad seine eigene Karte nutzt' 'Put the mirror networks in separate subnets so that each mirror path uses its own adapter')),
+        @('Spiegelstrecke', 'Netzlaufzeit', '10.30.1.11 -> 10.30.1.12', 'OK', (L 'TCP-Verbindungsaufbau Port 3260: Median 0.21 ms, max 0.48 ms (20 Messungen); Ping Ø < 1 ms' 'TCP connection setup port 3260: median 0.21 ms, max 0.48 ms (20 samples); ping avg < 1 ms'), ''),
+        @('Spiegelstrecke', 'MTU Ende-zu-Ende', '10.30.1.11 -> 10.30.1.12', 'OK', (L 'MTU 9000 durchgängig' 'MTU 9000 end-to-end'), ''),
+        @('Spiegelstrecke', 'Fehlschlagende Anmeldeversuche', '10.20.1.12 -> 10.20.2.11 (FE2)', 'Warnung', (L 'Initiator 10.20.1.12 versucht sich anzumelden, liegt aber nicht im Subnetz der Zielkarte' 'Initiator 10.20.1.12 tries to log in but is not in the subnet of the target adapter'), (L 'Auf der Initiator-Seite einen Netzwerkport im passenden Subnetz verwenden (z. B. ESXi: VMkernel-Port mit /24 im Zielnetz)' 'On the initiator side, use a network port in the matching subnet (e.g. ESXi: VMkernel port with /24 in the target network)')),
+        @('Leistung', 'Antwortzeit für Hosts', 'SDS-A', 'Warnung', (L '14.8 ms bei 412 IOPS / 51.5 MB/s' '14.8 ms at 412 IOPS / 51.5 MB/s'), (L 'Wahrscheinliche Ursache: Spiegelziel SDS-B braucht 9.6 ms pro Spiegel-Schreibvorgang' 'Probable cause: mirror target SDS-B needs 9.6 ms per mirror write')),
+        @('Leistung', 'Spiegel-Schreiblatenz', 'SDS-B', 'Warnung', (L '9.6 ms bei 288 Spiegel-IOPS (jeder Host-Schreibvorgang wartet darauf)' '9.6 ms at 288 mirror IOPS (every host write waits for this)'), (L 'Cache (99 % Treffer) und Pool (1.2 ms) auf SDS-B sind unauffällig - die Zeit geht auf der Spiegelstrecke verloren' 'Cache (99 % hits) and pool (1.2 ms) on SDS-B are fine - the time is lost on the mirror link')),
         @('Leistung', 'Pool-Backend-Latenz', 'SDS-A', 'OK', '1.1 ms', '')
     )
     foreach ($x in $c) { Add-SsyCheck $x[0] $x[1] $x[2] $x[3] $x[4] $x[5] }
     ($script:Checks | Where-Object Check -eq 'Alarme letzte 24 h').Details = "7× The I/O latency of Virtual Disk VD-SQL# from DEMO-GROUP is >= #ms`r`n3× Connection to server {#} has been lost.`r`n2× Mirror path to SDS-B is down"
-    $script:PerfNarrative = "SDS-A: 412 IOPS von Hosts, mittlere Antwortzeit 14.8 ms - zu hoch. Wahrscheinliche Ursache: Spiegelziel SDS-B braucht 9.6 ms pro Spiegel-Schreibvorgang.`r`nReplikation VD-FILE01: 18.2 MB/s übertragen, 9 830 MB ausstehend."
-    Add-SsyInventory 'Servergruppe DEMO-GROUP - Server' @(
-        [pscustomobject]@{ Server = 'SDS-A'; Status = 'Online'; Version = '10.0 PSP 22'; Cache = 'WritebackGlobal'; RAM = '64 GB'; Frei = '9.8 GB'; CacheGröße = '38.4 GB'; CPU = '16 Kerne' },
-        [pscustomobject]@{ Server = 'SDS-B'; Status = 'Online'; Version = '10.0 PSP 22'; Cache = 'WritebackGlobal'; RAM = '64 GB'; Frei = '1.4 GB'; CacheGröße = '38.4 GB'; CPU = '16 Kerne' })
-    Add-SsyInventory 'Disk-Pools' @(
+    $script:PerfNarrative = L "SDS-A: 412 IOPS von Hosts, mittlere Antwortzeit 14.8 ms - zu hoch. Wahrscheinliche Ursache: Spiegelziel SDS-B braucht 9.6 ms pro Spiegel-Schreibvorgang.`r`nReplikation VD-FILE01: 18.2 MB/s übertragen, 9 830 MB ausstehend." "SDS-A: 412 IOPS from hosts, average response time 14.8 ms - too high. Probable cause: mirror target SDS-B needs 9.6 ms per mirror write.`r`nReplication VD-FILE01: 18.2 MB/s transferred, 9,830 MB pending."
+    Add-SsyInventory (L 'Servergruppe DEMO-GROUP - Server' 'Server group DEMO-GROUP - servers') @(
+        [pscustomobject]@{ Server = 'SDS-A'; Status = 'Online'; Version = '10.0 PSP 22'; Cache = 'WritebackGlobal'; RAM = '64 GB'; Frei = '9.8 GB'; CacheGröße = '38.4 GB'; CPU = (L '16 Kerne' '16 cores') },
+        [pscustomobject]@{ Server = 'SDS-B'; Status = 'Online'; Version = '10.0 PSP 22'; Cache = 'WritebackGlobal'; RAM = '64 GB'; Frei = '1.4 GB'; CacheGröße = '38.4 GB'; CPU = (L '16 Kerne' '16 cores') })
+    Add-SsyInventory (L 'Disk-Pools' 'Disk pools') @(
         [pscustomobject]@{ Pool = 'Pool1 on SDS-A'; Status = 'Running'; Tiering = $true; Tiers = '1,2,3'; Disks = 12; Frei = '14 %'; Gesamt = '15 360 GB' },
         [pscustomobject]@{ Pool = 'Pool1 on SDS-B'; Status = 'Running'; Tiering = $true; Tiers = '1,2,3'; Disks = 12; Frei = '41 %'; Gesamt = '15 360 GB' })
-    Add-SsyInventory 'Virtuelle Disks' @(
+    Add-SsyInventory (L 'Virtuelle Disks' 'Virtual disks') @(
         [pscustomobject]@{ vDisk = 'VD-SQL01'; Typ = 'MultiPathMirrored'; Größe = '2048 GB'; Status = 'Online'; Ausgeliefert = $true; Seiten = 'SDS-A:UpToDate, SDS-B:UpToDate' },
         [pscustomobject]@{ vDisk = 'VD-FILE01'; Typ = 'MultiPathMirrored'; Größe = '4096 GB'; Status = 'Online'; Ausgeliefert = $true; Seiten = 'SDS-A:UpToDate, SDS-B:Recovering' })
-    Add-SsyInventory 'Host-Pfade: esx02.demo.local' @(
+    Add-SsyInventory (L 'Host-Pfade: esx02.demo.local' 'Host paths: esx02.demo.local') @(
         [pscustomobject]@{ vDisk = 'VD-SQL01'; Ziel = 'SDS-A-FE1 on SDS-A'; Aktiv = $true; Verbindung = '10.20.1.12->10.20.1.11' },
         [pscustomobject]@{ vDisk = 'VD-SQL01'; Ziel = 'SDS-A-FE2 on SDS-A'; Aktiv = $true; Verbindung = '10.20.2.12->10.20.2.11' },
         [pscustomobject]@{ vDisk = 'VD-SQL01'; Ziel = 'SDS-B-FE1 on SDS-B'; Aktiv = $false; Verbindung = '' },
@@ -1872,7 +1875,7 @@ function New-SsyDemoResult([string]$ToolVersion = '') {
         [pscustomobject]@{ Kind = 'Replication'; Name = 'VD-FILE01 from DEMO-GROUP'; IntervalSec = 60; MBps = 18.2; MBToSend = 9830; TimeLagSec = 2550; InitPct = $null; BufferFreePct = 64 }
     )
     $checks = @($script:Checks.ToArray() | Sort-Object @{ e = 'Rank'; Descending = $true }, Category, Check, Object)
-    [pscustomobject]@{ Time = (Get-Date).ToString('dd.MM.yyyy HH:mm'); Server = 'SDS-A'; Group = 'DEMO-GROUP'; Seconds = 60; ToolVersion = "$ToolVersion (Demo)"
+    [pscustomobject]@{ Time = (Get-Date).ToString((L 'dd.MM.yyyy HH:mm' 'yyyy-MM-dd HH:mm')); Server = 'SDS-A'; Group = 'DEMO-GROUP'; Seconds = 60; ToolVersion = "$ToolVersion (Demo)"
         Checks = $checks; Measurements = $m; MeasurementText = (Format-SsyMeasurement $m); InventoryText = $script:Inventory.ToString(); Assessment = (Get-SsyAssessment); Comparison = $null; PerfNarrative = $script:PerfNarrative }
 }
 
@@ -1882,7 +1885,7 @@ function Merge-SsyResults($Results, [string]$ToolVersion = '') {
     $local = 'Windows', 'Netzwerk', 'Spiegelstrecke'
     $script:Checks = New-Object System.Collections.Generic.List[object]; $script:PerfNarrative = ''
     $rs = @($Results | Where-Object { $_ })
-    if ($rs.Count -lt 1) { throw 'Keine Berichte zum Zusammenführen.' }
+    if ($rs.Count -lt 1) { throw (L 'Keine Berichte zum Zusammenführen.' 'No reports to merge.') }
     $groups = @($rs | ForEach-Object { "$($_.Group)" } | Sort-Object -Unique)
     $seen = @{}
     foreach ($r in $rs) {
@@ -1900,14 +1903,14 @@ function Merge-SsyResults($Results, [string]$ToolVersion = '') {
             $seen[$key] = $n; $script:Checks.Add($n)
         }
     }
-    if ($groups.Count -gt 1) { Add-SsyCheck 'Tool' 'Gruppenbericht' ($groups -join ', ') 'Info' "Berichte aus verschiedenen Servergruppen zusammengeführt: $($groups -join ', ')" 'Nur Berichte derselben Gruppe zusammenführen' }
+    if ($groups.Count -gt 1) { Add-SsyCheck 'Tool' 'Gruppenbericht' ($groups -join ', ') 'Info' (L "Berichte aus verschiedenen Servergruppen zusammengeführt: $($groups -join ', ')" "Reports from different server groups merged: $($groups -join ', ')") (L 'Nur Berichte derselben Gruppe zusammenführen' 'Merge only reports of the same group') }
     $first = $rs[0]
-    $script:PerfNarrative = "Gruppenbericht aus $($rs.Count) Server-Berichten ($((@($rs | ForEach-Object { $_.Server })) -join ', ')). Messwerte aus dem Bericht von $($first.Server); die DataCore-Zähler gelten gruppenweit."
+    $script:PerfNarrative = (L "Gruppenbericht aus $($rs.Count) Server-Berichten ($((@($rs | ForEach-Object { $_.Server })) -join ', ')). Messwerte aus dem Bericht von $($first.Server); die DataCore-Zähler gelten gruppenweit." "Group report from $($rs.Count) server reports ($((@($rs | ForEach-Object { $_.Server })) -join ', ')). Measurements from the report of $($first.Server); the DataCore counters apply group-wide.")
     $checks = @($script:Checks.ToArray() | Sort-Object @{ e = 'Rank'; Descending = $true }, Category, Check, Object)
     [pscustomobject]@{
         Time = ((@($rs | ForEach-Object { "$($_.Server) $($_.Time)" })) -join ' / '); Server = ((@($rs | ForEach-Object { "$($_.Server)" } | Sort-Object -Unique)) -join ' + '); Group = ($groups -join ', ')
         Seconds = $first.Seconds; ToolVersion = $ToolVersion; Checks = $checks; Measurements = @(Get-SsyArray $first.Measurements); MeasurementText = "$($first.MeasurementText)"
-        InventoryText = ((@($rs | ForEach-Object { "########## Bestand laut $($_.Server) ##########`r`n$($_.InventoryText)" })) -join "`r`n"); Assessment = (Get-SsyAssessment); Comparison = $null; PerfNarrative = $script:PerfNarrative
+        InventoryText = ((@($rs | ForEach-Object { "########## $(L 'Bestand laut' 'Inventory according to') $($_.Server) ##########`r`n$($_.InventoryText)" })) -join "`r`n"); Assessment = (Get-SsyAssessment); Comparison = $null; PerfNarrative = $script:PerfNarrative
     }
 }
 
@@ -2262,7 +2265,7 @@ if ($NoGui) {
     . ([scriptblock]::Create($CoreScript))
     $old = $null
     if ($CompareWith) { try { $old = Get-Content $CompareWith -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json } catch { Write-Host "Vergleichsdatei nicht lesbar: $($_.Exception.Message)" -ForegroundColor Yellow } }
-    try { $r = Invoke-SsyDiagnosis -Seconds $Seconds -SkipPerformance:$SkipPerformance -DeepAnalysis:$DeepAnalysis -ToolVersion $ToolVersion -Compare $old -ExportRaw $ExportRaw -ImportRaw $ImportRaw -ConfigPath $ConfigPath; if ($ExportRaw -and (Test-Path $ExportRaw)) { "Rohdaten gespeichert: $ExportRaw" } }
+    try { $r = Invoke-SsyDiagnosis -Seconds $Seconds -SkipPerformance:$SkipPerformance -DeepAnalysis:$DeepAnalysis -ToolVersion $ToolVersion -Compare $old -ExportRaw $ExportRaw -ImportRaw $ImportRaw -ConfigPath $ConfigPath; if ($ExportRaw -and (Test-Path $ExportRaw)) { (L "Rohdaten gespeichert: $ExportRaw" "Raw data saved: $ExportRaw") } }
     catch { Write-Host "FEHLER: Diagnose nicht möglich: $($_.Exception.Message)" -ForegroundColor Red; exit 3 }
     ''; $r.Assessment.Summary; ''
     ($r.Assessment.Categories | Format-Table Category, Worst, Critical, Warnings, Infos, Ok -AutoSize | Out-String).TrimEnd(); ''

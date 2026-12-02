@@ -2,7 +2,7 @@
 
 Alle nennenswerten Änderungen an diesem Projekt. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [SemVer](https://semver.org/lang/de/).
 
-## [Unreleased] – 1.1.0
+## [1.1.0] – 2026-12-02
 
 Schwerpunkt: keine stillen Lücken mehr – was nicht geprüft werden konnte, wird sichtbar statt als OK zu erscheinen.
 
@@ -69,4 +69,5 @@ Erste öffentliche Version.
 - Konsolenmodus (`-NoGui`) für geplante Aufgaben
 - Demo-Modus (`-Demo`) mit erfundenen Daten für Schulungen und Vorführungen
 
+[1.1.0]: ../../releases/tag/v1.1.0
 [1.0.0]: ../../releases/tag/v1.0.0

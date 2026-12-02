@@ -110,6 +110,11 @@ Neu in 1.1.0 (Details: CHANGELOG im Repository)
 - Leistung in 5-s-Teilintervallen: Spitzenwerte (*Max) und Warnung bei Latenzspitzen; meistbelastete vDisks.
 - Spiegelpfade zwischen den Servern (FC und iSCSI), FC-Ports ohne Link, Zeitquelle, VM-Ballooning,
   optional Mindest-PSP, Gruppenbericht aus mehreren Server-Berichten.
+- Befund akzeptieren per Rechtsklick (schreibt die Ausnahme in die Konfigurationsdatei).
+- Punkte-Aufschlüsselung und Spalte "Punkte": was das Beheben jeder Prüfung an Punkten bringt.
+- Hyperkonvergente Cluster: Pfade der Server als eigene Hosts werden geprüft; ungenutzte Ports
+  ohne Rolle machen den Cluster nicht mehr rot.
+- Standard-Messdauer 60 s, 10 Pings und 20 Laufzeitmessungen je Spiegelpfad.
 
 Demo ohne SANsymphony (Beispieldaten, keine Adminrechte nötig):
   powershell -ExecutionPolicy Bypass -File SsyDiagnose.ps1 -Demo

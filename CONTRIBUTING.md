@@ -51,5 +51,5 @@ Invoke-Pester -Path .\tests -Output Detailed
 # Vorschaubilder neu erzeugen (unsichtbar gerendert, nur Demo-Daten)
 .\src\SsyDiagnose.ps1 -CaptureDir docs\images -ReportPath docs\beispielbericht-demo.html
 # Release-Paket bauen
-.\build\New-ReleasePackage.ps1 -Version 1.0.0
+.\build\New-ReleasePackage.ps1 -Version 1.1.0
 ```

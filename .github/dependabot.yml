@@ -1,0 +1,10 @@
+# Versions-Updates für die GitHub Actions: deren Laufzeiten (Node.js) werden regelmäßig abgekündigt, und sonst meldet das niemand.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ['*']
